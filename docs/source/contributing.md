@@ -108,5 +108,6 @@ bash scripts/valgrind_core_only.sh  # Valgrind memcheck
 ```bash
 # Update version using  bump-my-version
 bump-my-version bump patch # or minor/major
-
+# Create source distribution and wheel using Makefile
+make release
 ```
