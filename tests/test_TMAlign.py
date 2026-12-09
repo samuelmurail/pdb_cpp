@@ -20,7 +20,27 @@ from .datafiles import (
     PDB_5M6N,
 )
 from pdb_cpp import Coor, TMalign
-from pdb_cpp.core import tmalign_ca
+from pdb_cpp.core import compute_SS, tmalign_ca
+
+
+def _write_ca_cif(path, records):
+    header = (
+        "data_ss\n#\nloop_\n"
+        "_atom_site.group_PDB\n_atom_site.id\n_atom_site.type_symbol\n"
+        "_atom_site.label_atom_id\n_atom_site.label_alt_id\n_atom_site.label_comp_id\n"
+        "_atom_site.label_asym_id\n_atom_site.label_entity_id\n_atom_site.label_seq_id\n"
+        "_atom_site.pdbx_PDB_ins_code\n_atom_site.Cartn_x\n_atom_site.Cartn_y\n"
+        "_atom_site.Cartn_z\n_atom_site.occupancy\n_atom_site.B_iso_or_equiv\n"
+        "_atom_site.pdbx_formal_charge\n_atom_site.auth_seq_id\n_atom_site.auth_comp_id\n"
+        "_atom_site.auth_asym_id\n_atom_site.auth_atom_id\n_atom_site.pdbx_PDB_model_num\n"
+    )
+    rows = []
+    for atom_id, (model, chain, name, alt, resid, x) in enumerate(records, 1):
+        rows.append(
+            f"ATOM {atom_id} C {name} {alt} ALA {chain} 1 {resid} ? "
+            f"{x} 0 0 1 20 ? {resid} ALA {chain} {name} {model}\n"
+        )
+    path.write_text(header + "".join(rows) + "#\n", encoding="utf-8")
 
 
 def test_tmalign_matches_usalign_self_alignment():
@@ -162,3 +182,58 @@ def test_compute_secondary_structure_multimodel_reference():
     assert len(ss_list) == len(ss_expected)
     for index, expected in enumerate(ss_expected):
         assert ss_list[index]["A"] == expected
+
+
+def test_secondary_structure_multichar_chains_and_models(tmp_path):
+    path = tmp_path / "chains.cif"
+    records = [(1, "W", "O", ".", 1, 0)]
+    for i, resid in enumerate([1, 2, 4, 5, 6, 7]):
+        records.extend([
+            (1, "A", "CA", ".", resid, i),
+            (1, "AA", "CA", ".", resid, i * 3.25),
+        ])
+    records.extend((1, "AB", "CA", ".", i, i) for i in range(1, 4))
+    records.append((1, "AA", "CA", "B", 7, 100))
+    records.extend((2, "AB", "CA", ".", i, i) for i in range(1, 5))
+    records.extend((2, "AA", "CA", ".", i, i * 3.25) for i in range(1, 7))
+    _write_ca_cif(path, records)
+    coor = Coor(str(path))
+
+    ss = TMalign.compute_secondary_structure(coor)
+    assert ss == [{"A": "CCTTCC", "AA": "CCEECC", "AB": "CCC"},
+                  {"AB": "CCCC", "AA": "CCEECC"}]
+    assert compute_SS(coor) == [list(frame.values()) for frame in ss]
+    for frame, result in enumerate(ss):
+        sequences = coor.get_aa_seq(gap_in_seq=False, frame=frame)
+        assert result.keys() == sequences.keys()
+        assert all(len(value) == len(sequences[chain]) for chain, value in result.items())
+
+    gapped = TMalign.compute_secondary_structure(coor, gap_in_seq=True)
+    assert gapped[0] == {"A": "CC-TTCC", "AA": "CC-EECC", "AB": "CCC"}
+    for frame, result in enumerate(gapped):
+        sequences = coor.get_aa_seq(gap_in_seq=True, frame=frame)
+        assert all(len(value) == len(sequences[chain]) for chain, value in result.items())
+
+
+@pytest.mark.parametrize("count", range(5))
+def test_secondary_structure_short_and_missing_ca_chains(tmp_path, count):
+    path = tmp_path / "short.cif"
+    records = [(1, "W", "O", ".", 1, 0)]
+    records.extend((1, "AA", "CA", ".", i, i) for i in range(1, count + 1))
+    _write_ca_cif(path, records)
+
+    expected = {"AA": "C" * count} if count else {}
+    assert TMalign.compute_secondary_structure(Coor(str(path))) == [expected]
+
+
+def test_secondary_structure_gaps_at_chain_ends_and_decreasing_numbers(tmp_path):
+    path = tmp_path / "gaps.cif"
+    records = [(1, "AA", "CA", ".", resid, i)
+               for i, resid in enumerate([10, 12, 11, 15])]
+    _write_ca_cif(path, records)
+    coor = Coor(str(path))
+
+    assert TMalign.compute_secondary_structure(coor, gap_in_seq=True) == [
+        {"AA": "C-CC---C"}
+    ]
+    assert len(coor.get_aa_seq()["AA"]) == len("C-CC---C")

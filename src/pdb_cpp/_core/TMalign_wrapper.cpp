@@ -1215,78 +1215,46 @@ TMalignResult mmalign_from_coor(
 // 1->coil, 2->helix, 3->turn, 4->strand
 std::vector<std::string> compute_SS(const Model &model, bool gap_in_seq)
 {
-    size_t j1, j2, j3, j4, j5, gap_num;
-    double d13, d14, d15, d24, d25, d35;
+    const vector<int> ca_indexes =
+        model.get_index_select("name CA and not altloc B C D E F G");
+    const vector<int> &resids = model.get_resid();
+    std::unordered_map<string, size_t> chain_index;
+    vector<vector<int>> chains;
 
-    std::vector<int> CA_indexes = model.get_index_select("name CA");
-    size_t res_num = CA_indexes.size();
-
-    std::vector<std::array<char, 2>> uniq_chains = model.get_uniq_chain();
-    std::vector<std::array<char, 2>> chain_array = model.get_chain();
-    std::vector<int> resid_array = model.get_resid();
-
-    std::array<char, 2> old_chain = chain_array[CA_indexes[2]];
-    auto it = std::find(uniq_chains.begin(), uniq_chains.end(), old_chain);
-    if (it == uniq_chains.end())
+    for (int index : ca_indexes)
     {
-        throw std::runtime_error("Chain not found in unique chains");
+        const string chain = model.get_chain_id(static_cast<size_t>(index));
+        auto inserted = chain_index.emplace(chain, chains.size());
+        if (inserted.second) chains.emplace_back();
+        chains[inserted.first->second].push_back(index);
     }
-    int chain_index = static_cast<int>(distance(uniq_chains.begin(), it));
 
-    std::vector<std::string> seq_vec;
-    int old_resid = resid_array[CA_indexes[2]];
-    seq_vec.emplace_back("CC");
-
-    for (size_t i = 2; i < res_num - 2; i++)
+    vector<string> seq_vec;
+    for (const vector<int> &chain : chains)
     {
-        if (chain_array[CA_indexes[i]] != old_chain)
+        string seq;
+        for (size_t i = 0; i < chain.size(); ++i)
         {
-            if (!seq_vec[chain_index].empty()) seq_vec[chain_index].pop_back();
-            if (!seq_vec[chain_index].empty()) seq_vec[chain_index].pop_back();
-            seq_vec[chain_index] += "CC";
-
-            old_chain = chain_array[CA_indexes[i]];
-            old_resid = resid_array[CA_indexes[i]];
-            it = std::find(uniq_chains.begin(), uniq_chains.end(), old_chain);
-            if (it == uniq_chains.end())
+            if (gap_in_seq && i > 0)
             {
-                throw std::runtime_error("Chain not found in unique chains");
+                const long long diff = static_cast<long long>(resids[chain[i]]) -
+                                       resids[chain[i - 1]];
+                if (diff > 1) seq.append(static_cast<size_t>(diff - 1), '-');
             }
-            chain_index = static_cast<int>(distance(uniq_chains.begin(), it));
-            seq_vec.emplace_back("CC");
-            i += 2;
-        }
 
-        j1 = CA_indexes[i - 2];
-        j2 = CA_indexes[i - 1];
-        j3 = CA_indexes[i];
-        j4 = CA_indexes[i + 1];
-        j5 = CA_indexes[i + 2];
-        d13 = model.distance(j1, j3);
-        d14 = model.distance(j1, j4);
-        d15 = model.distance(j1, j5);
-        d24 = model.distance(j2, j4);
-        d25 = model.distance(j2, j5);
-        d35 = model.distance(j3, j5);
-
-        if (resid_array[CA_indexes[i]] != old_resid)
-        {
-            if (gap_in_seq)
+            char ss = 'C';
+            if (i >= 2 && i + 2 < chain.size())
             {
-                gap_num = resid_array[CA_indexes[i]] - old_resid;
-                for (size_t j = 0; j < gap_num; ++j)
-                {
-                    seq_vec[chain_index] += "-";
-                }
+                const int j1 = chain[i - 2], j2 = chain[i - 1], j3 = chain[i];
+                const int j4 = chain[i + 1], j5 = chain[i + 2];
+                ss = sec_str(model.distance(j1, j3), model.distance(j1, j4),
+                             model.distance(j1, j5), model.distance(j2, j4),
+                             model.distance(j2, j5), model.distance(j3, j5));
             }
-            old_resid = resid_array[CA_indexes[i]];
+            seq += ss;
         }
-
-        seq_vec[chain_index] += sec_str(d13, d14, d15, d24, d25, d35);
-        old_resid += 1;
+        seq_vec.push_back(std::move(seq));
     }
-    seq_vec[chain_index] += "CC";
-
     return seq_vec;
 }
 

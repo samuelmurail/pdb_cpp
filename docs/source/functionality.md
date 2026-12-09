@@ -912,7 +912,11 @@ ss_list = TMalign.compute_secondary_structure(coor)
 ```
 
 Returns a list (one entry per model) of dictionaries mapping chain ID to
-a secondary structure string.
+a secondary structure string. Full chain IDs, including multi-character mmCIF
+IDs, are preserved. Only chains with CA atoms are included, and alternate
+locations B through G are excluded, as in `get_aa_seq()`. Each string has one
+code per selected CA atom; set `gap_in_seq=True` to include `-` for missing
+residue numbers, matching `get_aa_seq(gap_in_seq=True)`.
 
 ### Secondary structure codes
 
@@ -938,7 +942,7 @@ from pdb_cpp import Coor, core
 
 coor = Coor("tests/input/1y0m.cif")
 ss = core.compute_SS(coor, gap_in_seq=False)
-# Returns list[list[str]]: one list of SS strings per model
+# Returns list[list[str]]: SS strings in order of first selected CA per chain
 ```
 
 ---

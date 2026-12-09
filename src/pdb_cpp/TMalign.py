@@ -25,24 +25,20 @@ def compute_secondary_structure(coor, **kwargs):
     Returns
     -------
     list
-        List of per-chain secondary-structure dictionaries per model.
+        List of per-chain secondary-structure dictionaries per model. Only
+        chains with selected CA atoms are included; chain IDs are not truncated.
     """
     ss_list = compute_SS(coor, **kwargs)
-    uniq_chains = coor.get_uniq_chain()
-
     SS_new_list = []
 
-    for ss_frame in ss_list:
-        ss_dict = {}
-
-        # The C++ layer returns fixed-width chain identifiers with NUL padding.
-
-        for chain, seq in zip(uniq_chains, ss_frame):
-            new_chain = ""
-            for letter in chain:
-                if letter != "\x00":
-                    new_chain += letter
-            ss_dict[new_chain] = seq
-        SS_new_list.append(ss_dict)
+    for frame, ss_frame in enumerate(ss_list):
+        chain_ids = coor.get_chain_str(frame)
+        ca_indices = coor.get_index_select(
+            "name CA and not altloc B C D E F G", frame
+        )
+        chains = dict.fromkeys(chain_ids[index] for index in ca_indices)
+        if len(chains) != len(ss_frame):
+            raise RuntimeError("Secondary structure chain count does not match CA chains")
+        SS_new_list.append(dict(zip(chains, ss_frame)))
 
     return SS_new_list
