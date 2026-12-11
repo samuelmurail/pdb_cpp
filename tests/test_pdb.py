@@ -77,6 +77,50 @@ def test_get_pdb_models(tmp_path):
     # )
 
 
+@pytest.mark.parametrize(
+    "active, removed, expected_active, expected_original",
+    [(2, 0, 1, 2), (1, 2, 1, 1), (1, 1, 1, 2), (2, 2, 1, 1)],
+)
+def test_remove_model_updates_active_model(active, removed, expected_active, expected_original):
+    coor = Coor(PDB_2RRI)
+    original_x = [model.x[0] for model in coor.models[:3]]
+    for _ in range(17):
+        coor.remove_model(3)
+
+    coor.active_model = active
+    coor.remove_model(removed)
+
+    assert coor.model_num == 2
+    assert coor.active_model == expected_active
+    assert coor.models[coor.active_model].x[0] == pytest.approx(original_x[expected_original])
+
+
+def test_remove_model_bounds_and_last_model():
+    coor = Coor(PDB_1Y0M)
+    for index in (-1, 1):
+        with pytest.raises(IndexError, match="Model index out of range"):
+            coor.remove_model(index)
+        assert coor.model_num == 1
+
+    coor.remove_model(0)
+    assert coor.model_num == 0
+    assert coor.active_model == 0
+    with pytest.raises(IndexError, match="Model index out of range"):
+        coor.remove_model(0)
+
+
+def test_remove_model_before_select_and_write(tmp_path):
+    coor = Coor(PDB_1Y0M)
+    coor.add_Model(Coor(PDB_2RRI).models[0])
+    assert coor.models[0].len != coor.models[1].len
+    coor.remove_model(1)
+
+    selected = coor.select_atoms("protein")
+    output = tmp_path / "selected.pdb"
+    assert selected.write(str(output))
+    assert Coor(str(output)).len == selected.len > 0
+
+
 def test_read_write_pdb(tmp_path, caplog):
     """Test read_file function."""
 

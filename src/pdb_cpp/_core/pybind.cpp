@@ -106,6 +106,8 @@ PYBIND11_MODULE(core, m) {
         .def("clear", &Coor::clear)
         .def("size", &Coor::size)
         .def("add_Model", &Coor::add_Model)
+        .def("remove_model", &Coor::remove_model, py::arg("index"),
+             "Remove a model by zero-based index. Raises IndexError if out of range.")
         .def("get_Models", &Coor::get_Models)
         .def("get_all_Models", &Coor::get_all_Models)
         .def("model_size", &Coor::model_size)

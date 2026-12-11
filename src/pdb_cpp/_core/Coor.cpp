@@ -5,6 +5,7 @@
 #include <string>
 #include <fstream>
 #include <cctype>
+#include <stdexcept>
 
 #include "Coor.h"
 #include "Model.h"
@@ -30,6 +31,24 @@ void Coor::clear()
     crystal_pack.clear();
     conect.clear();
     active_model = 0;
+}
+
+void Coor::remove_model(std::ptrdiff_t index)
+{
+    if (index < 0 || static_cast<size_t>(index) >= models_.size()) {
+        throw out_of_range("Model index out of range");
+    }
+
+    const size_t removed = static_cast<size_t>(index);
+    models_.erase(models_.begin() + index);
+    if (models_.empty()) {
+        active_model = 0;
+    } else if (active_model > removed) {
+        --active_model;
+    }
+    if (!models_.empty() && active_model >= models_.size()) {
+        active_model = models_.size() - 1;
+    }
 }
 
 bool Coor::read(const string &filename, const string &format) {

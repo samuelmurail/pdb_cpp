@@ -9,6 +9,7 @@
 #include <vector>
 #include <string>
 #include <array>
+#include <cstddef>
 #include <unordered_map>
 
 #include "Model.h"
@@ -42,6 +43,8 @@ public:
     void clear();
     /** Append a new frame to the container. */
     void add_Model(const Model& model) { models_.push_back(model); };
+    /** Remove a frame, updating the active frame index. */
+    void remove_model(std::ptrdiff_t index);
     /** Return the current active frame index. */
     size_t get_active_model() const { return active_model; };
     /** Set the active frame index. */

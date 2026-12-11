@@ -35,6 +35,16 @@ coor.read("structure.dat", format="pqr")
 Accepted values: `"pdb"`, `"cif"`, `"pqr"`, `"gro"`.
 Omit `format` (or pass `format=""`) to infer from the file extension as usual.
 
+To remove a model before selecting atoms:
+
+```python
+coor.remove_model(1)  # Remove the second model (zero-based index).
+```
+
+An invalid index raises `IndexError`. If the active model is removed, the next
+model becomes active, or the previous one if it was the last model. Removing
+the final model resets the active index to 0. Structure metadata is retained.
+
 ## 3) Load an asymmetric unit or biological assembly from RCSB
 
 ```python
