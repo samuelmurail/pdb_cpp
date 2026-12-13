@@ -5,6 +5,7 @@
 [![Downloads](https://static.pepy.tech/badge/pdb-cpp)](https://pepy.tech/project/pdb-cpp)
 [![License: GPL v2](https://img.shields.io/badge/License-GPL%20v2-blue.svg)](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.22710672.svg)](https://doi.org/10.5281/zenodo.22710672)
+[![Bioinformatics](https://img.shields.io/badge/Bioinformatics-10.1093/bioinformatics/btag872-blue)](https://doi.org/10.1093/bioinformatics/btag872)
 
 
 
