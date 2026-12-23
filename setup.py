@@ -23,12 +23,25 @@ def _cpp_args():
         "-O3",
         "-ffast-math",
         "-fno-finite-math-only",
+        # Not enabled: wheels must run on any CPU of the target architecture.
         # "-march=native",
         # "-mtune=native",
-        # "-flto",
-        # "-DNDEBUG",
+        # Link-time optimisation lets the compiler inline across the
+        # translation units (Coor/Model accessors used by select, align, ...).
+        "-flto",
+        # Usually already in Python's CFLAGS; kept explicit for other builds.
+        "-DNDEBUG",
         "-std=c++17",
-]
+    ]
+
+
+def _link_args():
+    if sys.platform == "win32":
+        return []
+    # LTO needs the flag at link time too, or the objects are not optimised.
+    return ["-flto"]
+
+
 ext_modules = [
     Extension(
         "pdb_cpp.core",
@@ -52,7 +65,7 @@ ext_modules = [
             "src/pdb_cpp/_core",
         ],
         extra_compile_args=_cpp_args(),
-        #extra_link_args=["-flto"],
+        extra_link_args=_link_args(),
         language="c++"
     ),
 ]

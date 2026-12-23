@@ -16,12 +16,27 @@ from .core import Coor, Model
 from . import rcsb
 
 
+# Allowed NumPy dtype kinds for values written to numeric fields. They mirror
+# what the per-atom pybind11 setters accept (ints reject floats; floats and
+# bools accept any real number).
+_NUMERIC_SETTER_KINDS = {
+    "get_x": "iubf", "get_y": "iubf", "get_z": "iubf",
+    "get_beta": "iubf", "get_occ": "iubf",
+    "get_num": "iub", "get_resid": "iub", "get_uniqresid": "iub",
+    "get_has_contact": "iubf",
+}
+_INT32_MIN, _INT32_MAX = -(2**31), 2**31 - 1
+
+
 class _FieldProxy:
     """Proxy for a per-atom field that supports indexed get/set.
 
     Holds a reference to the original C++ object (Coor or Model) and
     calls the named getter/setter methods directly, so writes always
     propagate back into the underlying data.
+
+    Numeric fields are read as NumPy arrays and written in one C++ call
+    (``set_<field>_many``), so slicing and bulk assignment stay vectorised.
 
     Supports::
 
@@ -40,76 +55,108 @@ class _FieldProxy:
     def _raw(self):
         return getattr(self._target, self._getter)()
 
-    def _get_array(self):
+    def _as_list(self):
         raw = self._raw()
-        if len(raw) and isinstance(raw[0], (list, tuple)):
-            # Fixed-size char arrays (name, resname, chain, ...) -> strings.
-            return np.array(["".join(v).split("\x00", 1)[0] for v in raw])
-        return np.asarray(raw)
+        return raw.tolist() if isinstance(raw, np.ndarray) else list(raw)
+
+    def _get_array(self):
+        fast = getattr(self._target, self._getter + "_array", None)
+        if fast is not None:
+            # Fixed-size char fields (name, resname, chain, ...) -> strings.
+            return fast().astype(str)
+        return np.asarray(self._raw())
 
     def _normalize_indices(self, index, size):
+        """Return ``index`` as a non-negative int64 array, bounds-checked."""
         if isinstance(index, slice):
-            return list(range(size))[index]
+            return np.arange(size, dtype=np.int64)[index]
 
         if np.isscalar(index):
-            indices = [int(index)]
+            idx = np.array([int(index)], dtype=np.int64)
         else:
             idx_arr = np.asarray(index)
             if idx_arr.dtype == bool:
                 if idx_arr.size != size:
                     raise IndexError("Boolean index must match field length")
-                return np.flatnonzero(idx_arr).tolist()
-            indices = [int(i) for i in idx_arr.ravel().tolist()]
+                return np.flatnonzero(idx_arr).astype(np.int64)
+            if idx_arr.dtype.kind in "iu":
+                idx = idx_arr.ravel().astype(np.int64)
+            else:
+                idx = np.array([int(i) for i in idx_arr.ravel().tolist()], dtype=np.int64)
 
-        normalized = []
-        for i in indices:
-            j = i + size if i < 0 else i
-            if not 0 <= j < size:
-                raise IndexError(f"Index {i} out of range for field of length {size}")
-            normalized.append(j)
-        return normalized
+        bad = (idx < -size) | (idx >= size)
+        if bad.any():
+            raise IndexError(f"Index {int(idx[bad][0])} out of range for field of length {size}")
+        return np.where(idx < 0, idx + size, idx)
+
+    def _coerce_numeric_values(self, value, allowed_kinds):
+        values = np.asarray(value)
+        if values.ndim > 1:
+            raise ValueError("Values must be a scalar or a one-dimensional sequence")
+        values = values.reshape(-1)
+        if values.size and values.dtype.kind not in allowed_kinds:
+            raise TypeError(
+                f"Cannot assign values of dtype {values.dtype} to field '{self._getter[4:]}'"
+            )
+        if values.size and allowed_kinds == "iub":
+            if values.min() < _INT32_MIN or values.max() > _INT32_MAX:
+                raise OverflowError(f"Value out of range for integer field '{self._getter[4:]}'")
+        return values
 
     def __getitem__(self, index):
         raw = self._raw()
-        if isinstance(raw, (list, tuple)):
-            if np.isscalar(index):
-                return raw[index]
-            if isinstance(index, slice):
-                return raw[index]
-            idx_arr = np.asarray(index)
-            if idx_arr.dtype == bool:
-                if idx_arr.size != len(raw):
-                    raise IndexError("Boolean index must match field length")
-                return [v for v, keep in zip(raw, idx_arr.tolist()) if keep]
-            return [raw[i] for i in index]
-        return np.asarray(raw)[index]
+        if isinstance(raw, np.ndarray):
+            out = raw[index]
+            # A single element comes back as a plain Python scalar.
+            return out.item() if isinstance(out, np.generic) else out
+        if np.isscalar(index):
+            return raw[index]
+        if isinstance(index, slice):
+            return raw[index]
+        idx_arr = np.asarray(index)
+        if idx_arr.dtype == bool:
+            if idx_arr.size != len(raw):
+                raise IndexError("Boolean index must match field length")
+            return [v for v, keep in zip(raw, idx_arr.tolist()) if keep]
+        return [raw[i] for i in index]
 
     def __setitem__(self, index, value):
-        setter = getattr(self._target, self._setter)
-        indices = self._normalize_indices(index, len(self._raw()))
-        if isinstance(value, str) or (np.isscalar(value) and not isinstance(value, (list, tuple))):
-            for i in indices:
-                setter(i, value)
+        indices = self._normalize_indices(index, len(self))
+        scalar = isinstance(value, str) or np.isscalar(value)
+
+        allowed_kinds = _NUMERIC_SETTER_KINDS.get(self._getter)
+        if allowed_kinds is not None:
+            values = self._coerce_numeric_values(value, allowed_kinds)
         else:
-            values = list(value)
-            if len(values) != len(indices):
-                raise ValueError("Value length must match indexed selection length")
-            for i, v in zip(indices, values):
-                setter(i, v)
+            values = [value] if scalar else list(value)
+
+        if not scalar and len(values) != len(indices):
+            raise ValueError("Value length must match indexed selection length")
+        if len(indices) == 0:
+            return
+
+        bulk = getattr(self._target, self._setter + "_many", None)
+        if bulk is not None:
+            bulk(indices, values)
+            return
+        setter = getattr(self._target, self._setter)
+        for k, i in enumerate(indices.tolist()):
+            setter(i, values[0] if scalar else values[k])
 
     def __len__(self):
-        return len(self._raw())
+        fast = getattr(self._target, self._getter + "_array", None)
+        return len(fast() if fast is not None else self._raw())
 
     def __iter__(self):
-        return iter(self._raw())
+        return iter(self._as_list())
 
     def __repr__(self):
-        return repr(list(self._raw()))
+        return repr(self._as_list())
 
     def __eq__(self, other):
-        left = list(self._raw())
+        left = self._as_list()
         if isinstance(other, _FieldProxy):
-            return left == list(other._raw())
+            return left == other._as_list()
         return left == other
 
     def __ne__(self, other):
@@ -220,27 +267,10 @@ for _name in ("get_aa_seq", "get_aa_DL_seq", "get_aa_na_seq"):
     setattr(Coor, _name, _in_file_chain_order(getattr(Coor, _name)))
 
 
-def _char_array_to_str_list(array_like):
-    """Convert a list of fixed-size char arrays to strings.
-
-    Parameters
-    ----------
-    array_like : iterable
-        Iterable of fixed-size character arrays.
-
-    Returns
-    -------
-    list[str]
-        List of decoded strings with padding removed.
-    """
-    out = []
-    for item in array_like:
-        value = ""
-        for ch in item:
-            if ch != "\x00" and ch != " ":
-                value += ch
-        out.append(value)
-    return out
+def _char_field_str_list(obj, field):
+    """Return a char field as strings, with NUL padding and spaces removed."""
+    raw = getattr(obj, f"get_{field}_array")()
+    return [value.replace(" ", "") for value in raw.astype(str).tolist()]
 
 
 def _coerce_xyz_array(xyz_values, expected_len):
@@ -332,27 +362,27 @@ def chain_str(self):
 
 @property
 def name_str(self):
-    return _char_array_to_str_list(self.get_name())
+    return _char_field_str_list(self, "name")
 
 
 @property
 def resname_str(self):
-    return _char_array_to_str_list(self.get_resname())
+    return _char_field_str_list(self, "resname")
 
 
 @property
 def elem_str(self):
-    return _char_array_to_str_list(self.get_elem())
+    return _char_field_str_list(self, "elem")
 
 
 @property
 def alterloc_str(self):
-    return _char_array_to_str_list(self.get_alterloc())
+    return _char_field_str_list(self, "alterloc")
 
 
 @property
 def insertres_str(self):
-    return _char_array_to_str_list(self.get_insertres())
+    return _char_field_str_list(self, "insertres")
 
 
 Model.num = num
@@ -372,7 +402,7 @@ Model.chain_str = chain_str
 
 @property
 def has_contact(self):
-    if not self.get_has_contact() and self.size() > 0:
+    if len(self.get_has_contact()) == 0 and self.size() > 0:
         self.set_has_contact([False] * self.size())
     return _FieldProxy(self, 'get_has_contact', 'set_has_contact_at')
 
@@ -509,27 +539,27 @@ def chain_str(self):
 
 @property
 def name_str(self):
-    return _char_array_to_str_list(self.get_name())
+    return _char_field_str_list(self, "name")
 
 
 @property
 def resname_str(self):
-    return _char_array_to_str_list(self.get_resname())
+    return _char_field_str_list(self, "resname")
 
 
 @property
 def elem_str(self):
-    return _char_array_to_str_list(self.get_elem())
+    return _char_field_str_list(self, "elem")
 
 
 @property
 def alterloc_str(self):
-    return _char_array_to_str_list(self.get_alterloc())
+    return _char_field_str_list(self, "alterloc")
 
 
 @property
 def insertres_str(self):
-    return _char_array_to_str_list(self.get_insertres())
+    return _char_field_str_list(self, "insertres")
 
 
 Coor.resname = resname
@@ -548,7 +578,7 @@ Coor.chain_str = chain_str
 
 @property
 def has_contact(self):
-    if not self.get_has_contact() and self.size() > 0:
+    if len(self.get_has_contact()) == 0 and self.size() > 0:
         self.set_has_contact([False] * self.size())
     return _FieldProxy(self, 'get_has_contact', 'set_has_contact_at')
 

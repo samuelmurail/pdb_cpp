@@ -58,23 +58,40 @@ data for the active model.
 
 | Property        | Type            | Description                              |
 |-----------------|-----------------|------------------------------------------|
-| `x`, `y`, `z`   | `list[float]`   | Cartesian coordinates                    |
+| `x`, `y`, `z`   | field (float64) | Cartesian coordinates                    |
 | `xyz`           | `ndarray(N,3)`  | Coordinates as a NumPy array             |
 | `name`          | `list`          | Atom names (fixed-length char arrays)    |
 | `name_str`      | `list[str]`     | Atom names as Python strings             |
 | `resname`       | `list`          | Residue names (char arrays)              |
 | `resname_str`   | `list[str]`     | Residue names as strings                 |
-| `resid`         | `list[int]`     | Residue sequence numbers                 |
-| `uniq_resid`    | `list[int]`     | Unique (0-based) residue identifiers     |
+| `resid`         | field (int64)   | Residue sequence numbers                 |
+| `uniq_resid`    | field (int64)   | Unique (0-based) residue identifiers     |
 | `chain`         | `list`          | Chain identifiers (char arrays)          |
 | `chain_str`     | `list[str]`     | Chain identifiers as strings             |
-| `has_contact`   | `list[bool]`    | Optional per-atom contact annotation     |
-| `num`           | `list[int]`     | Atom serial numbers                      |
-| `beta`          | `list[float]`   | B-factors (temperature factors)          |
-| `occ`           | `list[float]`   | Occupancies                              |
+| `has_contact`   | field (bool)    | Optional per-atom contact annotation     |
+| `num`           | field (int64)   | Atom serial numbers                      |
+| `beta`          | field (float64) | B-factors (temperature factors)          |
+| `occ`           | field (float64) | Occupancies                              |
 | `elem_str`      | `list[str]`     | Element symbols                          |
 | `alterloc_str`  | `list[str]`     | Alternate location indicators            |
 | `insertres_str` | `list[str]`     | Residue insertion codes                  |
+
+Numeric fields behave like NumPy arrays: `np.asarray(coor.x)` and slices such
+as `coor.x[:5]` return `ndarray`s, while a single element (`coor.x[0]`) is a
+plain Python number. Assignments are applied in one call to the C++ core, so
+bulk updates are cheap:
+
+```python
+coor.beta[:] = 0.0                    # broadcast a scalar
+coor.x[[0, 1]] = [1.0, 2.0]           # assign a sequence
+coor.chain[mask] = "B"                # boolean mask
+```
+
+The underlying getters (`get_x()`, `get_resid()`, ...) return NumPy array
+copies. For string fields, `get_name_array()`, `get_resname_array()`,
+`get_elem_array()`, `get_chain_array()`, `get_alterloc_array()` and
+`get_insertres_array()` return fixed-width bytes arrays, which are much faster
+than the list-of-characters `get_name()`-style getters.
 
 ```python
 from pdb_cpp import Coor

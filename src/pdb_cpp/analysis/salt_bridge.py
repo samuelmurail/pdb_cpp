@@ -75,6 +75,9 @@ def _char_array_to_str_list(array_like):
 
 def _get_model_strings(model, getter_name: str) -> list[str]:
     """Fetch a string-valued atom property from a model."""
+    fast = getattr(model, getter_name + "_array", None)
+    if fast is not None:
+        return [value.replace(" ", "") for value in fast().astype(str).tolist()]
     return _char_array_to_str_list(getattr(model, getter_name)())
 
 
@@ -83,10 +86,10 @@ def _collect_charged_atoms(model, charge_table: dict[str, set[str]]) -> list[dic
     names = _get_model_strings(model, "get_name")
     resnames = _get_model_strings(model, "get_resname")
     chains = list(model.get_chain_str())
-    uniq_resids = list(model.get_uniqresid())
-    xs = list(model.get_x())
-    ys = list(model.get_y())
-    zs = list(model.get_z())
+    uniq_resids = model.get_uniqresid().tolist()
+    xs = model.get_x().tolist()
+    ys = model.get_y().tolist()
+    zs = model.get_z().tolist()
 
     atoms = []
     for idx, (name, resname) in enumerate(zip(names, resnames)):

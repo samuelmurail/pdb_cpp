@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <cstdint>
 #include <cstring>
 
 // Python bindings for the C++ core. Keep public behavior documented here so
@@ -31,6 +33,91 @@ static std::string resolve_matrix_file(const std::string &matrix_file) {
     return py::str(matrix_path);
 }
 
+// ---------------------------------------------------------------------------
+// Per-atom field <-> NumPy helpers.
+//
+// pybind11's stl.h would turn a std::vector into a Python list (one Python
+// object per atom), and fixed-size char arrays into lists of 1-char strings.
+// These helpers build NumPy arrays in a single tight loop instead.
+// ---------------------------------------------------------------------------
+
+constexpr int kArrayFlags = py::array::c_style | py::array::forcecast;
+using IndexArray = py::array_t<int64_t, kArrayFlags>;
+
+// Numeric columns are widened (float -> float64, int -> int64) so values and
+// arithmetic match what the previous Python-list getters gave exactly.
+template <typename Out, typename In>
+static py::array_t<Out> column_to_numpy(const std::vector<In> &values) {
+    py::array_t<Out> out(static_cast<py::ssize_t>(values.size()));
+    Out *dst = out.mutable_data();
+    for (size_t i = 0; i < values.size(); ++i) {
+        dst[i] = static_cast<Out>(values[i]);
+    }
+    return out;
+}
+
+static py::array_t<double> to_numpy(const std::vector<float> &v) { return column_to_numpy<double>(v); }
+static py::array_t<int64_t> to_numpy(const std::vector<int> &v) { return column_to_numpy<int64_t>(v); }
+static py::array_t<bool> to_numpy(const std::vector<bool> &v) { return column_to_numpy<bool>(v); }
+
+// Fixed-size char fields -> NumPy bytes array (dtype S<N>), each entry cut at
+// its first NUL like the Python-side string conversion does.
+template <size_t N>
+static py::array chars_to_numpy(const std::vector<std::array<char, N>> &values) {
+    py::array out(py::dtype("S" + std::to_string(N)),
+                  std::vector<py::ssize_t>{static_cast<py::ssize_t>(values.size())});
+    char *dst = static_cast<char *>(out.mutable_data());
+    std::memset(dst, 0, values.size() * N);
+    for (size_t i = 0; i < values.size(); ++i) {
+        const auto &v = values[i];
+        const auto len = static_cast<size_t>(std::find(v.begin(), v.end(), '\0') - v.begin());
+        std::memcpy(dst + i * N, v.data(), len);
+    }
+    return out;
+}
+
+// Write values[k] at indices[k]; a single value is broadcast to all indices.
+// Calls the object's own per-index setter, so behaviour matches set_<field>.
+template <typename Obj>
+static void check_bulk_args(const Obj &obj, const IndexArray &indices, size_t n_values) {
+    const auto n = static_cast<size_t>(indices.size());
+    if (n_values != 1 && n_values != n) {
+        throw py::value_error("Value length must match indexed selection length");
+    }
+    const int64_t *idx = indices.data();
+    const auto size = static_cast<int64_t>(obj.size());
+    for (size_t k = 0; k < n; ++k) {
+        if (idx[k] < 0 || idx[k] >= size) {
+            throw py::index_error("Index " + std::to_string(idx[k]) +
+                                  " out of range for field of length " + std::to_string(size));
+        }
+    }
+}
+
+template <typename Obj, typename T>
+static auto bulk_setter(void (Obj::*setter)(size_t, T)) {
+    return [setter](Obj &obj, const IndexArray &indices, const py::array_t<T, kArrayFlags> &values) {
+        const auto n_values = static_cast<size_t>(values.size());
+        check_bulk_args(obj, indices, n_values);
+        const int64_t *idx = indices.data();
+        const T *val = values.data();
+        for (py::ssize_t k = 0; k < indices.size(); ++k) {
+            (obj.*setter)(static_cast<size_t>(idx[k]), val[n_values == 1 ? 0 : k]);
+        }
+    };
+}
+
+template <typename Obj>
+static auto bulk_str_setter(void (Obj::*setter)(size_t, const std::string &)) {
+    return [setter](Obj &obj, const IndexArray &indices, const std::vector<std::string> &values) {
+        check_bulk_args(obj, indices, values.size());
+        const int64_t *idx = indices.data();
+        for (py::ssize_t k = 0; k < indices.size(); ++k) {
+            (obj.*setter)(static_cast<size_t>(idx[k]), values[values.size() == 1 ? 0 : k]);
+        }
+    };
+}
+
 PYBIND11_MODULE(core, m) {
     py::module_ format_module = m.def_submodule("format", "Coordinate file format helpers");
     py::module_ pdb_module = format_module.def_submodule("pdb", "PDB format helpers");
@@ -48,23 +135,49 @@ PYBIND11_MODULE(core, m) {
         .def("size", &Model::size)
         .def("addAtom", &Model::addAtom)
         .def("select_atoms", &Model::select_atoms)
-        .def("get_x", &Model::get_x)
-        .def("get_y", &Model::get_y)
-        .def("get_z", &Model::get_z)
+        // Numeric getters return NumPy arrays (float64 / int64 / bool copies).
+        .def("get_x", [](const Model &m) { return to_numpy(m.get_x()); })
+        .def("get_y", [](const Model &m) { return to_numpy(m.get_y()); })
+        .def("get_z", [](const Model &m) { return to_numpy(m.get_z()); })
+        .def("get_occ", [](const Model &m) { return to_numpy(m.get_occ()); })
+        .def("get_beta", [](const Model &m) { return to_numpy(m.get_beta()); })
+        .def("get_num", [](const Model &m) { return to_numpy(m.get_num()); })
+        .def("get_resid", [](const Model &m) { return to_numpy(m.get_resid()); })
+        .def("get_uniqresid", [](const Model &m) { return to_numpy(m.get_uniqresid()); })
+        .def("get_field", [](const Model &m) { return to_numpy(m.get_field()); })
+        .def("get_has_contact", [](const Model &m) { return to_numpy(m.get_has_contact()); })
+        // Char fields: lists of characters (legacy) and NumPy bytes arrays (fast).
         .def("get_name", &Model::get_name)
         .def("get_resname", &Model::get_resname)
-        .def("get_resid", &Model::get_resid)
         .def("get_chain", &Model::get_chain)
         .def("get_chain_str", &Model::get_chain_str)
-        .def("get_has_contact", &Model::get_has_contact)
-        .def("get_occ", &Model::get_occ)
-        .def("get_beta", &Model::get_beta)
         .def("get_alterloc", &Model::get_alterloc)
         .def("get_insertres", &Model::get_insertres)
         .def("get_elem", &Model::get_elem)
-        .def("get_num", &Model::get_num)
-        .def("get_field", &Model::get_field)
-        .def("get_uniqresid", &Model::get_uniqresid)
+        .def("get_name_array", [](const Model &m) { return chars_to_numpy(m.get_name()); })
+        .def("get_resname_array", [](const Model &m) { return chars_to_numpy(m.get_resname()); })
+        .def("get_elem_array", [](const Model &m) { return chars_to_numpy(m.get_elem()); })
+        .def("get_chain_array", [](const Model &m) { return chars_to_numpy(m.get_chain()); })
+        .def("get_alterloc_array", [](const Model &m) { return chars_to_numpy(m.get_alterloc()); })
+        .def("get_insertres_array", [](const Model &m) { return chars_to_numpy(m.get_insertres()); })
+        // Bulk setters: (indices, values), a single value is broadcast.
+        .def("set_x_many", bulk_setter(&Model::set_x), py::arg("indices"), py::arg("values"))
+        .def("set_y_many", bulk_setter(&Model::set_y), py::arg("indices"), py::arg("values"))
+        .def("set_z_many", bulk_setter(&Model::set_z), py::arg("indices"), py::arg("values"))
+        .def("set_beta_many", bulk_setter(&Model::set_beta), py::arg("indices"), py::arg("values"))
+        .def("set_occ_many", bulk_setter(&Model::set_occ), py::arg("indices"), py::arg("values"))
+        .def("set_num_many", bulk_setter(&Model::set_num), py::arg("indices"), py::arg("values"))
+        .def("set_resid_many", bulk_setter(&Model::set_resid), py::arg("indices"), py::arg("values"))
+        .def("set_uniqresid_many", bulk_setter(&Model::set_uniqresid), py::arg("indices"), py::arg("values"))
+        .def("set_has_contact_at_many",
+             bulk_setter(static_cast<void (Model::*)(size_t, bool)>(&Model::set_has_contact)),
+             py::arg("indices"), py::arg("values"))
+        .def("set_name_many", bulk_str_setter(&Model::set_name), py::arg("indices"), py::arg("values"))
+        .def("set_resname_many", bulk_str_setter(&Model::set_resname), py::arg("indices"), py::arg("values"))
+        .def("set_elem_many", bulk_str_setter(&Model::set_elem), py::arg("indices"), py::arg("values"))
+        .def("set_chain_many", bulk_str_setter(&Model::set_chain), py::arg("indices"), py::arg("values"))
+        .def("set_alterloc_many", bulk_str_setter(&Model::set_alterloc), py::arg("indices"), py::arg("values"))
+        .def("set_insertres_many", bulk_str_setter(&Model::set_insertres), py::arg("indices"), py::arg("values"))
         .def("set_x", &Model::set_x)
         .def("set_y", &Model::set_y)
         .def("set_z", &Model::set_z)
@@ -112,22 +225,46 @@ PYBIND11_MODULE(core, m) {
         .def("get_all_Models", &Coor::get_all_Models)
         .def("model_size", &Coor::model_size)
         // Per-atom getters; frame=-1 (default) means the active model.
-        .def("get_x",         static_cast<const std::vector<float> &(Coor::*)(long) const>(&Coor::get_x),         py::arg("frame") = -1)
-        .def("get_y",         static_cast<const std::vector<float> &(Coor::*)(long) const>(&Coor::get_y),         py::arg("frame") = -1)
-        .def("get_z",         static_cast<const std::vector<float> &(Coor::*)(long) const>(&Coor::get_z),         py::arg("frame") = -1)
-        .def("get_beta",      static_cast<const std::vector<float> &(Coor::*)(long) const>(&Coor::get_beta),      py::arg("frame") = -1)
-        .def("get_occ",       static_cast<const std::vector<float> &(Coor::*)(long) const>(&Coor::get_occ),       py::arg("frame") = -1)
-        .def("get_num",       static_cast<const std::vector<int> &(Coor::*)(long) const>(&Coor::get_num),         py::arg("frame") = -1)
-        .def("get_resid",     static_cast<const std::vector<int> &(Coor::*)(long) const>(&Coor::get_resid),       py::arg("frame") = -1)
-        .def("get_uniqresid", static_cast<const std::vector<int> &(Coor::*)(long) const>(&Coor::get_uniqresid),   py::arg("frame") = -1)
+        // Numeric getters return NumPy arrays (float64 / int64 / bool copies).
+        .def("get_x",         [](const Coor &c, long f) { return to_numpy(c.get_x(f)); },         py::arg("frame") = -1)
+        .def("get_y",         [](const Coor &c, long f) { return to_numpy(c.get_y(f)); },         py::arg("frame") = -1)
+        .def("get_z",         [](const Coor &c, long f) { return to_numpy(c.get_z(f)); },         py::arg("frame") = -1)
+        .def("get_beta",      [](const Coor &c, long f) { return to_numpy(c.get_beta(f)); },      py::arg("frame") = -1)
+        .def("get_occ",       [](const Coor &c, long f) { return to_numpy(c.get_occ(f)); },       py::arg("frame") = -1)
+        .def("get_num",       [](const Coor &c, long f) { return to_numpy(c.get_num(f)); },       py::arg("frame") = -1)
+        .def("get_resid",     [](const Coor &c, long f) { return to_numpy(c.get_resid(f)); },     py::arg("frame") = -1)
+        .def("get_uniqresid", [](const Coor &c, long f) { return to_numpy(c.get_uniqresid(f)); }, py::arg("frame") = -1)
+        .def("get_has_contact", [](const Coor &c, long f) { return to_numpy(c.get_has_contact(f)); }, py::arg("frame") = -1)
+        // Char fields: lists of characters (legacy) and NumPy bytes arrays (fast).
         .def("get_name",      static_cast<const std::vector<std::array<char, 5>> &(Coor::*)(long) const>(&Coor::get_name),      py::arg("frame") = -1)
         .def("get_resname",   static_cast<const std::vector<std::array<char, 5>> &(Coor::*)(long) const>(&Coor::get_resname),   py::arg("frame") = -1)
         .def("get_elem",      static_cast<const std::vector<std::array<char, 5>> &(Coor::*)(long) const>(&Coor::get_elem),      py::arg("frame") = -1)
         .def("get_chain",     static_cast<const std::vector<std::array<char, 2>> &(Coor::*)(long) const>(&Coor::get_chain),     py::arg("frame") = -1)
         .def("get_chain_str", &Coor::get_chain_str, py::arg("frame") = -1)
-        .def("get_has_contact", &Coor::get_has_contact, py::arg("frame") = -1)
         .def("get_alterloc",  static_cast<const std::vector<std::array<char, 2>> &(Coor::*)(long) const>(&Coor::get_alterloc),  py::arg("frame") = -1)
         .def("get_insertres", static_cast<const std::vector<std::array<char, 2>> &(Coor::*)(long) const>(&Coor::get_insertres), py::arg("frame") = -1)
+        .def("get_name_array",      [](const Coor &c, long f) { return chars_to_numpy(c.get_name(f)); },      py::arg("frame") = -1)
+        .def("get_resname_array",   [](const Coor &c, long f) { return chars_to_numpy(c.get_resname(f)); },   py::arg("frame") = -1)
+        .def("get_elem_array",      [](const Coor &c, long f) { return chars_to_numpy(c.get_elem(f)); },      py::arg("frame") = -1)
+        .def("get_chain_array",     [](const Coor &c, long f) { return chars_to_numpy(c.get_chain(f)); },     py::arg("frame") = -1)
+        .def("get_alterloc_array",  [](const Coor &c, long f) { return chars_to_numpy(c.get_alterloc(f)); },  py::arg("frame") = -1)
+        .def("get_insertres_array", [](const Coor &c, long f) { return chars_to_numpy(c.get_insertres(f)); }, py::arg("frame") = -1)
+        // Bulk setters on the active model: (indices, values), a single value is broadcast.
+        .def("set_x_many",         bulk_setter(&Coor::set_x),         py::arg("indices"), py::arg("values"))
+        .def("set_y_many",         bulk_setter(&Coor::set_y),         py::arg("indices"), py::arg("values"))
+        .def("set_z_many",         bulk_setter(&Coor::set_z),         py::arg("indices"), py::arg("values"))
+        .def("set_beta_many",      bulk_setter(&Coor::set_beta),      py::arg("indices"), py::arg("values"))
+        .def("set_occ_many",       bulk_setter(&Coor::set_occ),       py::arg("indices"), py::arg("values"))
+        .def("set_num_many",       bulk_setter(&Coor::set_num),       py::arg("indices"), py::arg("values"))
+        .def("set_resid_many",     bulk_setter(&Coor::set_resid),     py::arg("indices"), py::arg("values"))
+        .def("set_uniqresid_many", bulk_setter(&Coor::set_uniqresid), py::arg("indices"), py::arg("values"))
+        .def("set_has_contact_at_many", bulk_setter(&Coor::set_has_contact_at), py::arg("indices"), py::arg("values"))
+        .def("set_name_many",      bulk_str_setter(&Coor::set_name),      py::arg("indices"), py::arg("values"))
+        .def("set_resname_many",   bulk_str_setter(&Coor::set_resname),   py::arg("indices"), py::arg("values"))
+        .def("set_elem_many",      bulk_str_setter(&Coor::set_elem),      py::arg("indices"), py::arg("values"))
+        .def("set_chain_many",     bulk_str_setter(&Coor::set_chain),     py::arg("indices"), py::arg("values"))
+        .def("set_alterloc_many",  bulk_str_setter(&Coor::set_alterloc),  py::arg("indices"), py::arg("values"))
+        .def("set_insertres_many", bulk_str_setter(&Coor::set_insertres), py::arg("indices"), py::arg("values"))
         // Per-atom setters for the active model; these mutate the underlying storage.
         .def("set_x",         &Coor::set_x)
         .def("set_y",         &Coor::set_y)
