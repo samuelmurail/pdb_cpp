@@ -94,6 +94,31 @@ static void check_bulk_args(const Obj &obj, const IndexArray &indices, size_t n_
     }
 }
 
+// An (n, 3) array, or an empty one when n == 0.
+static void require_xyz(const py::array_t<double, kArrayFlags> &array, size_t n, const char *name) {
+    const bool empty_ok = n == 0 && array.size() == 0;
+    if (!empty_ok && (array.ndim() != 2 || array.shape(1) != 3 || static_cast<size_t>(array.shape(0)) != n)) {
+        throw py::value_error(std::string(name) + " must have shape (" + std::to_string(n) + ", 3)");
+    }
+}
+
+static py::array_t<double> vector_to_numpy(const std::vector<double> &values) {
+    py::array_t<double> out(static_cast<py::ssize_t>(values.size()));
+    if (!values.empty()) {
+        std::memcpy(out.mutable_data(), values.data(), values.size() * sizeof(double));
+    }
+    return out;
+}
+
+// Flattened xyz triplets -> (n, 3) array.
+static py::array_t<double> xyz_to_numpy(const std::vector<double> &flat) {
+    py::array_t<double> out({static_cast<py::ssize_t>(flat.size() / 3), static_cast<py::ssize_t>(3)});
+    if (!flat.empty()) {
+        std::memcpy(out.mutable_data(), flat.data(), flat.size() * sizeof(double));
+    }
+    return out;
+}
+
 template <typename Obj, typename T>
 static auto bulk_setter(void (Obj::*setter)(size_t, T)) {
     return [setter](Obj &obj, const IndexArray &indices, const py::array_t<T, kArrayFlags> &values) {
@@ -365,11 +390,12 @@ ndarray, shape (N-3,)
            float probe_radius,
            std::size_t n_points,
            bool include_hydrogen,
-           bool by_atom) {
+           bool by_atom,
+           int n_threads) {
             SasaResult result;
             {
                 py::gil_scoped_release release;
-                result = compute_sasa(model, probe_radius, n_points, include_hydrogen);
+                result = compute_sasa(model, probe_radius, n_points, include_hydrogen, n_threads);
             }
 
             py::dict out;
@@ -392,7 +418,80 @@ ndarray, shape (N-3,)
         py::arg("n_points") = 960,
         py::arg("include_hydrogen") = false,
         py::arg("by_atom") = false,
-        "Compute solvent-accessible surface area for one Model with a Shrake-Rupley sampler");
+        py::arg("n_threads") = 0,
+        "Compute solvent-accessible surface area for one Model with a Shrake-Rupley sampler. "
+        "n_threads <= 0 uses PDB_CPP_NUM_THREADS or all hardware threads.");
+
+    m.def(
+        "surface_dots",
+        [](py::array_t<double, kArrayFlags> coords,
+           py::array_t<double, kArrayFlags> radii,
+           double dots_per_sq_angstrom,
+           int n_threads) {
+            const auto atom_count = static_cast<size_t>(radii.size());
+            require_xyz(coords, atom_count, "coords");
+            SurfaceDots dots;
+            {
+                py::gil_scoped_release release;
+                dots = compute_surface_dots(coords.data(), radii.data(), atom_count,
+                                            dots_per_sq_angstrom, n_threads);
+            }
+            return py::make_tuple(
+                xyz_to_numpy(dots.points), xyz_to_numpy(dots.normals), vector_to_numpy(dots.weights));
+        },
+        py::arg("coords"), py::arg("radii"), py::arg("dots_per_sq_angstrom"), py::arg("n_threads") = 0,
+        "Accessible surface dots of spheres: returns (points (n, 3), normals (n, 3), weights (n,))");
+
+    m.def(
+        "surface_interface_mask",
+        [](py::array_t<double, kArrayFlags> points,
+           py::array_t<double, kArrayFlags> blocker_coords,
+           py::array_t<double, kArrayFlags> blocker_radii) {
+            const auto point_count = static_cast<size_t>(points.size() / 3);
+            const auto blocker_count = static_cast<size_t>(blocker_radii.size());
+            require_xyz(points, point_count, "points");
+            require_xyz(blocker_coords, blocker_count, "blocker_coords");
+            std::vector<std::uint8_t> mask;
+            {
+                py::gil_scoped_release release;
+                mask = surface_interface_mask(points.data(), point_count, blocker_coords.data(),
+                                              blocker_radii.data(), blocker_count);
+            }
+            py::array_t<bool> out(static_cast<py::ssize_t>(mask.size()));
+            std::copy(mask.begin(), mask.end(), out.mutable_data());
+            return out;
+        },
+        py::arg("points"), py::arg("blocker_coords"), py::arg("blocker_radii"),
+        "Boolean mask of points lying strictly inside any blocker sphere");
+
+    m.def(
+        "nearest_surface_scores",
+        [](py::array_t<double, kArrayFlags> source_points,
+           py::array_t<double, kArrayFlags> source_normals,
+           py::array_t<double, kArrayFlags> source_weights,
+           py::array_t<double, kArrayFlags> target_points,
+           py::array_t<double, kArrayFlags> target_normals,
+           double search_radius) {
+            const auto source_count = static_cast<size_t>(source_weights.size());
+            const auto target_count = static_cast<size_t>(target_points.size() / 3);
+            require_xyz(source_points, source_count, "source_points");
+            require_xyz(source_normals, source_count, "source_normals");
+            require_xyz(target_points, target_count, "target_points");
+            require_xyz(target_normals, target_count, "target_normals");
+            SurfaceScores scores;
+            {
+                py::gil_scoped_release release;
+                scores = nearest_surface_scores(
+                    source_points.data(), source_normals.data(), source_weights.data(), source_count,
+                    target_points.data(), target_normals.data(), target_count, search_radius);
+            }
+            return py::make_tuple(vector_to_numpy(scores.scores), vector_to_numpy(scores.weights),
+                                  vector_to_numpy(scores.distances));
+        },
+        py::arg("source_points"), py::arg("source_normals"), py::arg("source_weights"),
+        py::arg("target_points"), py::arg("target_normals"), py::arg("search_radius"),
+        "Score each source dot against its nearest target dot within search_radius: "
+        "returns (scores, weights, distances)");
     // Bind the TM-align secondary-structure helper.
     m.def("compute_SS",
         static_cast<std::vector<std::vector<std::string>>(*)(const Coor&, bool)>(&compute_SS),

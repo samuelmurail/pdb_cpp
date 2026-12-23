@@ -31,6 +31,8 @@ def _cpp_args():
         "-flto",
         # Usually already in Python's CFLAGS; kept explicit for other builds.
         "-DNDEBUG",
+        # std::thread (parallel SASA) on older glibc, e.g. manylinux wheels.
+        "-pthread",
         "-std=c++17",
     ]
 
@@ -39,7 +41,7 @@ def _link_args():
     if sys.platform == "win32":
         return []
     # LTO needs the flag at link time too, or the objects are not optimised.
-    return ["-flto"]
+    return ["-flto", "-pthread"]
 
 
 ext_modules = [

@@ -6,10 +6,10 @@ import math
 import numpy as np
 import pytest
 
-from pdb_cpp import Coor, analysis
+from pdb_cpp import Coor, analysis, core
 from pdb_cpp.analysis import sasa as analysis_sasa
 
-from .datafiles import MMCIF_1Y0M, PDB_SASA_DIMER, PDB_SASA_SINGLE
+from .datafiles import MMCIF_1Y0M, PDB_1RXZ, PDB_3EAM, PDB_SASA_DIMER, PDB_SASA_SINGLE
 from .sasa_reference_values import BURIED_SURFACE_REFERENCES, SASA_REFERENCES
 
 
@@ -316,3 +316,107 @@ def test_alpha_carbon_is_not_calcium_without_element_column(tmp_path):
 
     assert analysis_sasa._infer_element_from_name("CA", "ALA") == "C"
     assert analysis_sasa._infer_element_from_name("CA", "CA") == "CA"
+
+
+# Values produced by the original pure-NumPy shape-complementarity code,
+# before the surface-dot steps moved to C++.
+SHAPE_COMPLEMENTARITY_REFERENCES = {
+    PDB_1RXZ: {
+        "shape_complementarity": 0.263907357126949,
+        "receptor_shape_complementarity": 0.2412510250745429,
+        "ligand_shape_complementarity": 0.2837518871396725,
+        "receptor_interface_dots": 3228,
+        "ligand_interface_dots": 3681,
+        "mean_interface_distance": 0.84450033477118,
+    },
+    PDB_SASA_DIMER: {
+        "shape_complementarity": -0.301442674717242,
+        "receptor_shape_complementarity": -0.3019680452176811,
+        "ligand_shape_complementarity": -0.3008644683927403,
+        "receptor_interface_dots": 251,
+        "ligand_interface_dots": 253,
+        "mean_interface_distance": 0.7583659436983695,
+    },
+}
+
+
+@pytest.mark.parametrize("path", sorted(SHAPE_COMPLEMENTARITY_REFERENCES))
+def test_shape_complementarity_matches_reference(path):
+    expected = SHAPE_COMPLEMENTARITY_REFERENCES[path]
+    result = analysis_sasa.shape_complementarity(Coor(path), "chain A", "chain B")[0]
+    for key, value in expected.items():
+        if isinstance(value, int):
+            assert result[key] == value, key
+        else:
+            assert result[key] == pytest.approx(value, abs=1e-12), key
+
+
+@pytest.mark.parametrize("n_points", [960, 100])
+def test_sasa_independent_of_thread_count(n_points):
+    model = Coor(PDB_3EAM).models[0]
+    serial = core.compute_sasa(model, n_points=n_points, by_atom=True, n_threads=1)
+    threaded = core.compute_sasa(model, n_points=n_points, by_atom=True, n_threads=4)
+    np.testing.assert_array_equal(serial["atom_areas"], threaded["atom_areas"])
+    assert serial["total"] == threaded["total"]
+
+
+def test_sasa_thread_count_from_environment(monkeypatch):
+    coor = Coor(PDB_3EAM)
+    default = analysis_sasa.sasa(coor, by_atom=True)[0]
+    monkeypatch.setenv("PDB_CPP_NUM_THREADS", "1")
+    serial = analysis_sasa.sasa(coor, by_atom=True)[0]
+    np.testing.assert_array_equal(default["atom_areas"], serial["atom_areas"])
+
+
+def test_surface_dots_isolated_sphere():
+    radius = 3.1
+    density = 12.0
+    points, normals, weights = core.surface_dots(np.array([[1.0, 2.0, 3.0]]), np.array([radius]), density)
+    expected_count = max(32, round(4.0 * math.pi * radius * radius * density))
+    assert points.shape == (expected_count, 3)
+    assert normals.shape == (expected_count, 3)
+    np.testing.assert_allclose(np.linalg.norm(normals, axis=1), 1.0, atol=1e-12)
+    np.testing.assert_allclose(points, np.array([1.0, 2.0, 3.0]) + radius * normals, atol=1e-12)
+    assert weights.sum() == pytest.approx(4.0 * math.pi * radius * radius)
+
+
+def test_surface_dots_overlap_removes_buried_dots():
+    coords = np.array([[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]])
+    radii = np.array([2.0, 2.0])
+    points, _, weights = core.surface_dots(coords, radii, 10.0)
+    single_points, _, _ = core.surface_dots(coords[:1], radii[:1], 10.0)
+    assert 0 < len(points) < 2 * len(single_points)
+    # No kept dot lies strictly inside the other sphere.
+    distance_to_other = np.minimum(
+        np.linalg.norm(points - coords[0], axis=1),
+        np.linalg.norm(points - coords[1], axis=1),
+    )
+    assert np.all(distance_to_other >= 2.0 - 1e-9)
+    assert weights.sum() < 2 * 4.0 * math.pi * 4.0
+
+
+def test_surface_interface_mask_and_nearest_scores():
+    points = np.array([[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]])
+    mask = core.surface_interface_mask(points, np.array([[0.5, 0.0, 0.0]]), np.array([1.0]))
+    assert mask.tolist() == [True, False]
+
+    scores, weights, distances = core.nearest_surface_scores(
+        np.array([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]]),
+        np.array([[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]),
+        np.array([0.5, 0.25]),
+        np.array([[1.0, 0.0, 0.0]]),
+        np.array([[-1.0, 0.0, 0.0]]),
+        1.5,
+    )
+    # Only the first source dot has a target within the search radius;
+    # facing normals score +1.
+    assert scores.tolist() == [1.0]
+    assert weights.tolist() == [0.5]
+    assert distances.tolist() == [1.0]
+
+
+def test_surface_helpers_reject_bad_shapes():
+    with pytest.raises(ValueError):
+        core.surface_dots(np.zeros((2, 2)), np.ones(2), 10.0)
+    with pytest.raises(ValueError):
+        core.surface_interface_mask(np.zeros((3, 3)), np.zeros((2, 3)), np.ones(3))

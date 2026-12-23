@@ -5,12 +5,15 @@
 
 from __future__ import annotations
 
-import math
-from functools import lru_cache
-
 import numpy as np
 
-from ..core import Coor as CoreCoor, compute_sasa as core_compute_sasa
+from ..core import (
+	Coor as CoreCoor,
+	compute_sasa as core_compute_sasa,
+	nearest_surface_scores as core_nearest_surface_scores,
+	surface_dots as core_surface_dots,
+	surface_interface_mask as core_surface_interface_mask,
+)
 
 __all__ = ["sasa", "buried_surface_area", "shape_complementarity"]
 
@@ -41,19 +44,6 @@ _VDW_RADII = {
 	"CU": 1.40,
 	"ZN": 1.39,
 }
-
-_NEIGHBOR_OFFSETS = (
-	(-1, -1, -1), (-1, -1, 0), (-1, -1, 1),
-	(-1, 0, -1), (-1, 0, 0), (-1, 0, 1),
-	(-1, 1, -1), (-1, 1, 0), (-1, 1, 1),
-	(0, -1, -1), (0, -1, 0), (0, -1, 1),
-	(0, 0, -1), (0, 0, 0), (0, 0, 1),
-	(0, 1, -1), (0, 1, 0), (0, 1, 1),
-	(1, -1, -1), (1, -1, 0), (1, -1, 1),
-	(1, 0, -1), (1, 0, 0), (1, 0, 1),
-	(1, 1, -1), (1, 1, 0), (1, 1, 1),
-)
-
 
 def _coor_from_model(model):
 	coor = CoreCoor()
@@ -101,33 +91,6 @@ def _lookup_vdw_radius(element):
 	return _VDW_RADII.get(element, 1.70)
 
 
-@lru_cache(maxsize=None)
-def _generate_sphere_points(n_points):
-	points = np.empty((n_points, 3), dtype=float)
-	golden_angle = math.pi * (3.0 - math.sqrt(5.0))
-	for point_index in range(n_points):
-		y_coord = 1.0 - (2.0 * (point_index + 0.5) / n_points)
-		radius = math.sqrt(max(0.0, 1.0 - y_coord * y_coord))
-		theta = golden_angle * point_index
-		points[point_index, 0] = math.cos(theta) * radius
-		points[point_index, 1] = y_coord
-		points[point_index, 2] = math.sin(theta) * radius
-	return points
-
-
-def _surface_dot_count(radius, dots_per_sq_angstrom):
-	area = 4.0 * math.pi * radius * radius
-	return max(32, int(round(area * dots_per_sq_angstrom)))
-
-
-def _make_cell_key(x_coord, y_coord, z_coord, cell_size):
-	return (
-		int(math.floor(x_coord / cell_size)),
-		int(math.floor(y_coord / cell_size)),
-		int(math.floor(z_coord / cell_size)),
-	)
-
-
 def _included_atom_coords_and_radii(model, probe_radius, include_hydrogen):
 	coords = np.asarray(model.xyz, dtype=float)
 	if coords.size == 0:
@@ -148,126 +111,21 @@ def _included_atom_coords_and_radii(model, probe_radius, include_hydrogen):
 	return coords[included_mask], np.asarray(expanded_radii, dtype=float)[included_mask]
 
 
-def _model_surface_points(model, probe_radius, dots_per_sq_angstrom, include_hydrogen):
-	coords, expanded_radii = _included_atom_coords_and_radii(
-		model,
-		probe_radius,
-		include_hydrogen,
-	)
+def _surface_dots(coords, radii, dots_per_sq_angstrom):
+	"""Accessible surface dots, normals and per-dot areas (computed in C++)."""
 	if len(coords) == 0:
 		return (
 			np.empty((0, 3), dtype=float),
 			np.empty((0, 3), dtype=float),
 			np.empty((0,), dtype=float),
 		)
-
-	max_expanded_radius = float(np.max(expanded_radii))
-	cell_size = 2.0 * max_expanded_radius
-
-	atom_cells = {}
-	for atom_index, coord in enumerate(coords):
-		cell_key = _make_cell_key(coord[0], coord[1], coord[2], cell_size)
-		atom_cells.setdefault(cell_key, []).append(atom_index)
-
-	surface_points = []
-	normals = []
-	weights = []
-
-	for atom_index, coord in enumerate(coords):
-		radius = float(expanded_radii[atom_index])
-		base_cell = _make_cell_key(coord[0], coord[1], coord[2], cell_size)
-		candidate_blockers = []
-		for dx in (-1, 0, 1):
-			for dy in (-1, 0, 1):
-				for dz in (-1, 0, 1):
-					neighbor_key = (base_cell[0] + dx, base_cell[1] + dy, base_cell[2] + dz)
-					for blocker_index in atom_cells.get(neighbor_key, []):
-						if blocker_index == atom_index:
-							continue
-						blocker_radius = float(expanded_radii[blocker_index])
-						delta = coord - coords[blocker_index]
-						max_overlap = radius + blocker_radius
-						if float(np.dot(delta, delta)) < max_overlap * max_overlap:
-							candidate_blockers.append(blocker_index)
-
-		point_count = _surface_dot_count(radius, dots_per_sq_angstrom)
-		unit_points = _generate_sphere_points(point_count)
-		points = coord + (radius * unit_points)
-
-		if candidate_blockers:
-			blocked = np.zeros(point_count, dtype=bool)
-			for blocker_index in candidate_blockers:
-				blocker_delta = points - coords[blocker_index]
-				blocked |= np.sum(blocker_delta * blocker_delta, axis=1) < (
-					expanded_radii[blocker_index] ** 2
-				)
-			accessible_mask = ~blocked
-		else:
-			accessible_mask = np.ones(point_count, dtype=bool)
-
-		if not np.any(accessible_mask):
-			continue
-
-		area_per_point = (4.0 * math.pi * radius * radius) / float(point_count)
-		surface_points.append(points[accessible_mask])
-		normals.append(unit_points[accessible_mask])
-		weights.append(np.full(int(np.count_nonzero(accessible_mask)), area_per_point, dtype=float))
-
-	if not surface_points:
-		return (
-			np.empty((0, 3), dtype=float),
-			np.empty((0, 3), dtype=float),
-			np.empty((0,), dtype=float),
-		)
-
-	return (
-		np.concatenate(surface_points, axis=0),
-		np.concatenate(normals, axis=0),
-		np.concatenate(weights, axis=0),
-	)
+	return core_surface_dots(coords, radii, float(dots_per_sq_angstrom))
 
 
 def _surface_interface_mask(points, blocker_coords, blocker_radii):
 	if len(points) == 0 or len(blocker_coords) == 0:
 		return np.zeros(len(points), dtype=bool)
-
-	max_blocker_radius = float(np.max(blocker_radii))
-	blocker_cells = _build_point_hash(blocker_coords, max_blocker_radius)
-	point_cells = _build_point_hash(points, max_blocker_radius)
-	blocker_radii_sq = blocker_radii * blocker_radii
-	interface_mask = np.zeros(len(points), dtype=bool)
-
-	for cell_key, point_indices in point_cells.items():
-		candidate_indices = []
-		for dx, dy, dz in _NEIGHBOR_OFFSETS:
-			candidate_indices.extend(
-				blocker_cells.get((cell_key[0] + dx, cell_key[1] + dy, cell_key[2] + dz), ())
-			)
-		if not candidate_indices:
-			continue
-
-		point_indices = np.asarray(point_indices, dtype=int)
-		candidate_indices = np.asarray(candidate_indices, dtype=int)
-		candidate_points = blocker_coords[candidate_indices]
-		candidate_radii_sq = blocker_radii_sq[candidate_indices]
-
-		chunk_size = 256
-		for start in range(0, len(point_indices), chunk_size):
-			chunk_indices = point_indices[start : start + chunk_size]
-			chunk_points = points[chunk_indices]
-			deltas = chunk_points[:, None, :] - candidate_points[None, :, :]
-			distance_sq = np.einsum("ijk,ijk->ij", deltas, deltas, optimize=True)
-			interface_mask[chunk_indices] = np.any(distance_sq < candidate_radii_sq[None, :], axis=1)
-
-	return interface_mask
-
-
-def _build_point_hash(points, cell_size):
-	point_cells = {}
-	for point_index, point in enumerate(points):
-		cell_key = _make_cell_key(point[0], point[1], point[2], cell_size)
-		point_cells.setdefault(cell_key, []).append(point_index)
-	return point_cells
+	return core_surface_interface_mask(points, blocker_coords, blocker_radii)
 
 
 def _nearest_surface_scores(
@@ -280,57 +138,13 @@ def _nearest_surface_scores(
 ):
 	if len(source_points) == 0 or len(target_points) == 0:
 		return np.empty((0,), dtype=float), np.empty((0,), dtype=float), np.empty((0,), dtype=float)
-
-	search_radius_sq = search_radius * search_radius
-	target_cells = _build_point_hash(target_points, search_radius)
-	source_cells = _build_point_hash(source_points, search_radius)
-	score_chunks = []
-	weight_chunks = []
-	distance_chunks = []
-
-	for cell_key, source_indices in source_cells.items():
-		candidate_indices = []
-		for dx, dy, dz in _NEIGHBOR_OFFSETS:
-			candidate_indices.extend(
-				target_cells.get((cell_key[0] + dx, cell_key[1] + dy, cell_key[2] + dz), ())
-			)
-		if not candidate_indices:
-			continue
-
-		source_indices = np.asarray(source_indices, dtype=int)
-		candidate_indices = np.asarray(candidate_indices, dtype=int)
-		candidate_points = target_points[candidate_indices]
-		candidate_normals = target_normals[candidate_indices]
-
-		chunk_size = 256
-		for start in range(0, len(source_indices), chunk_size):
-			chunk_indices = source_indices[start : start + chunk_size]
-			chunk_points = source_points[chunk_indices]
-			deltas = chunk_points[:, None, :] - candidate_points[None, :, :]
-			distance_sq = np.einsum("ijk,ijk->ij", deltas, deltas, optimize=True)
-			nearest_offsets = np.argmin(distance_sq, axis=1)
-			nearest_distance_sq = distance_sq[np.arange(len(chunk_indices)), nearest_offsets]
-			keep_mask = nearest_distance_sq <= search_radius_sq
-			if not np.any(keep_mask):
-				continue
-
-			kept_indices = chunk_indices[keep_mask]
-			kept_offsets = nearest_offsets[keep_mask]
-			kept_scores = np.sum(
-				source_normals[kept_indices] * (-candidate_normals[kept_offsets]),
-				axis=1,
-			)
-			score_chunks.append(np.clip(kept_scores, -1.0, 1.0))
-			weight_chunks.append(source_weights[kept_indices])
-			distance_chunks.append(np.sqrt(nearest_distance_sq[keep_mask]))
-
-	if not score_chunks:
-		return np.empty((0,), dtype=float), np.empty((0,), dtype=float), np.empty((0,), dtype=float)
-
-	return (
-		np.concatenate(score_chunks),
-		np.concatenate(weight_chunks),
-		np.concatenate(distance_chunks),
+	return core_nearest_surface_scores(
+		source_points,
+		source_normals,
+		source_weights,
+		target_points,
+		target_normals,
+		float(search_radius),
 	)
 
 
@@ -753,17 +567,15 @@ def shape_complementarity(
 			include_hydrogen,
 		)
 
-		receptor_points, receptor_normals, receptor_weights = _model_surface_points(
-			receptor_model,
-			probe_radius,
+		receptor_points, receptor_normals, receptor_weights = _surface_dots(
+			receptor_atom_coords,
+			receptor_atom_radii,
 			dots_per_sq_angstrom,
-			include_hydrogen,
 		)
-		ligand_points, ligand_normals, ligand_weights = _model_surface_points(
-			ligand_model,
-			probe_radius,
+		ligand_points, ligand_normals, ligand_weights = _surface_dots(
+			ligand_atom_coords,
+			ligand_atom_radii,
 			dots_per_sq_angstrom,
-			include_hydrogen,
 		)
 		receptor_interface_mask = _surface_interface_mask(
 			receptor_points,
