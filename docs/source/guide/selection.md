@@ -15,9 +15,11 @@ the matching atoms, in every model.
 | `resid`    | Residue sequence number          | `resid 1 2 3`                    |
 | `residue`  | Unique residue index (0-based)   | `residue >= 10 and residue < 50` |
 | `altloc`   | Alternate location indicator     | `not altloc B C D`               |
+| `elem`     | Element symbol                   | `elem S`, `not elem H`           |
 | `x`, `y`, `z` | Coordinate value              | `x >= 20.0`                      |
 | `beta`     | B-factor                         | `beta < 50.0`                    |
-| `occ`      | Occupancy                        | `occ > 0.5`                      |
+| `occ`, `occupancy` | Occupancy                | `occ > 0.5`                      |
+| `num`      | Atom serial number               | `num 1:100`                      |
 
 Several values after a keyword are combined with *or*: `chain A B` selects
 chain A or chain B.
@@ -33,6 +35,8 @@ chain A or chain B.
 | `rna`          | RNA residue names (`A U G C`)                  |
 | `dna`          | DNA residue names (`DA DC DG DT`)              |
 | `nucleic_back` | `name P O5' C5' C4' C3' O3'` within nucleic residues |
+| `water`        | `resname HOH WAT DOD SOL TIP3 TIP4`            |
+| `ions`         | `resname NA CL CA MG ZN MN FE CU CO NI CD K`   |
 
 ### Logical operators
 

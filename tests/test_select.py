@@ -328,6 +328,25 @@ def test_select_occupancy_and_ranges():
     assert test.select_atoms("resid 791:795 800").len == expected
 
 
+def test_select_elem_occ_water():
+    """'elem' and 'occ' keywords and the 'water' shortcut."""
+    test = Coor(PDB_1Y0M)
+    elem = np.array(list(test.elem_str))
+    resname = np.array(list(test.resname_str))
+    occ = np.array(list(test.occ), dtype=float)
+
+    assert test.select_atoms("elem S").len == (elem == "S").sum() > 0
+    assert test.select_atoms("elem C N").len == np.isin(elem, ["C", "N"]).sum()
+    assert test.select_atoms("not elem C").len == (elem != "C").sum()
+    assert test.select_atoms("occ > 0.5").len == (occ > 0.5).sum()
+    assert test.select_atoms("occ > 0.5").len == test.select_atoms("occupancy > 0.5").len
+
+    n_water = (resname == "HOH").sum()
+    assert n_water > 0
+    assert test.select_atoms("water").len == n_water
+    assert test.select_atoms("not water").len == test.len - n_water
+
+
 @pytest.mark.parametrize(
     "selection",
     [

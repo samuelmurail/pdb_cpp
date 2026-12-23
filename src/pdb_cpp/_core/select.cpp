@@ -48,8 +48,8 @@ inline int cell_index(float coord, float inv_cell_size) {
 
 
 const unordered_set<string> KEYWORDS = {
-    "resname", "chain", "name", "altloc",
-    "resid", "residue", "num", "beta", "occupancy",
+    "resname", "chain", "name", "altloc", "elem",
+    "resid", "residue", "num", "beta", "occ", "occupancy",
     "x", "y", "z"
 };
 
@@ -62,6 +62,7 @@ unordered_map<string, string> NICKNAMES = {
     {"nucleic", "resname DA DC DG DT A U G C"},
     {"nucleic_back", "resname DA DC DG DT A U G C and name P O5\' C5\' C4\' C3\' O3\'"},
     {"noh",  "not name H*"},
+    {"water", "resname HOH WAT DOD SOL TIP3 TIP4"},
     {"ions", "resname NA CL CA MG ZN MN FE CU CO NI CD K"}};
 
 
