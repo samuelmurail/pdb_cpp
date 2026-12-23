@@ -82,7 +82,7 @@ def _collect_charged_atoms(model, charge_table: dict[str, set[str]]) -> list[dic
     """Collect atoms that match the charged-atom lookup table."""
     names = _get_model_strings(model, "get_name")
     resnames = _get_model_strings(model, "get_resname")
-    chains = _get_model_strings(model, "get_chain")
+    chains = list(model.get_chain_str())
     uniq_resids = list(model.get_uniqresid())
     xs = list(model.get_x())
     ys = list(model.get_y())

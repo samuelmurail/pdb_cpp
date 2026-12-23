@@ -20,7 +20,8 @@ std::pair<std::vector<int>, std::vector<int>> get_common_atoms(
     const std::vector<std::string> &chain_1= {"A"},
     const std::vector<std::string> &chain_2= {"A"},
     const std::vector<std::string> &back_names= {"C", "N", "O", "CA"},
-    const std::string &matrix_file=""
+    const std::string &matrix_file="",
+    bool identical_only=false
 );
 
 /** Align two coordinate structures using precomputed atom index lists. */
@@ -44,7 +45,8 @@ std::tuple<std::vector<float>, std::vector<int>, std::vector<int>> align_seq_bas
     const std::vector<std::string> &chain_2= {"A"},
     const std::vector<std::string> &back_names= {"C", "N", "O", "CA"},
     const std::string &matrix_file="",
-    const int frame_ref=0
+    const int frame_ref=0,
+    bool identical_only=false
 );
 
 /** Align structures using explicit atom index lists. */

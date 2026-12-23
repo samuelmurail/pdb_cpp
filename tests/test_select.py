@@ -274,3 +274,108 @@ def test_select_nucleic_and_protein():
 
     chain_cd = test.select_atoms("chain C D")
     assert chain_cd.len == 996  # Protein chains C and D only
+
+
+def _masks(coor):
+    name = np.array(coor.name_str, dtype=object)
+    resname = np.array(coor.resname_str, dtype=object)
+    resid = np.array(list(coor.resid), dtype=int)
+    return name, resname, resid
+
+
+def test_select_nested_parentheses():
+    """Nested parentheses must resume parsing after the matching ')'."""
+    test = Coor(PDB_1Y0M)
+    name, _, resid = _masks(test)
+    ca = name == "CA"
+
+    expected = ((ca & (resid == 791)) | (resid == 792)).sum()
+    assert test.select_atoms("(name CA and (resid 791)) or resid 792").len == expected
+
+    expected = ((((resid == 791) | (resid == 792)) & ca) | (name == "N")).sum()
+    assert (
+        test.select_atoms("((resid 791 or resid 792) and name CA) or name N").len
+        == expected
+    )
+
+    expected = (ca & ((resid == 791) | (resid == 792))).sum()
+    assert test.select_atoms("name CA and ((resid 791) or resid 792)").len == expected
+
+
+def test_select_negated_nicknames():
+    """'not <nickname>' must negate the whole nickname definition."""
+    test = Coor(PDB_1Y0M)
+    n_backbone = test.select_atoms("backbone").len
+    n_protein = test.select_atoms("protein").len
+    assert test.select_atoms("not backbone").len == test.len - n_backbone
+    assert test.select_atoms("protein and not backbone").len == n_protein - n_backbone
+    assert test.select_atoms("not not backbone").len == n_backbone
+    assert test.select_atoms("not noh").len == 0
+
+
+def test_select_occupancy_and_ranges():
+    """'occupancy' keyword and 'a:b' / 'a to b' ranges."""
+    test = Coor(PDB_1Y0M)
+    _, _, resid = _masks(test)
+    occ = np.array(list(test.occ), dtype=float)
+
+    assert test.select_atoms("occupancy > 0.5").len == (occ > 0.5).sum()
+
+    expected = ((resid >= 791) & (resid <= 795)).sum()
+    assert test.select_atoms("resid 791:795").len == expected
+    assert test.select_atoms("resid 791 to 795").len == expected
+    expected = (((resid >= 791) & (resid <= 795)) | (resid == 800)).sum()
+    assert test.select_atoms("resid 791:795 800").len == expected
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        "resid",
+        "name",
+        "within 5 of",
+        "within 5 of not",
+        "within 5 chain A",
+        "(name CA",
+        "name CA)",
+        "name CA and",
+        "and name CA",
+        "not",
+        "",
+        "()",
+        "resnam ALA",
+        "resid 1:",
+    ],
+)
+def test_select_invalid_raises(selection):
+    """Malformed selections must raise instead of crashing or misbehaving."""
+    test = Coor(PDB_1Y0M)
+    with pytest.raises(Exception):
+        test.select_atoms(selection)
+
+
+def _altloc_backbone_pdb(tmp_path):
+    """Three backbone residues: no altloc, altlocs E/F, altloc B only."""
+    rows = [(1, " "), (2, "E"), (2, "F"), (3, "B")]
+    lines, serial = [], 1
+    for resid, alt in rows:
+        for k, atom in enumerate(["N", "CA", "C", "O"]):
+            lines.append(
+                f"ATOM  {serial:5d}  {atom:<3s}{alt}ALA A{resid:4d}    "
+                f"{resid * 3.8 + k:8.3f}{0.0:8.3f}{0.0:8.3f}  0.50 20.00           {atom[0]}"
+            )
+            serial += 1
+    path = tmp_path / "altloc.pdb"
+    path.write_text("\n".join(lines) + "\nEND\n")
+    return str(path)
+
+
+def test_remove_incomplete_backbone_keeps_first_altloc(tmp_path):
+    from pdb_cpp.select import remove_incomplete_backbone_residues
+
+    coor = Coor(_altloc_backbone_pdb(tmp_path))
+    clean = remove_incomplete_backbone_residues(coor)
+    # Every residue keeps exactly one copy of its backbone (E for residue 2,
+    # B for residue 3) instead of being dropped as "incomplete".
+    assert list(clean.resid) == [1] * 4 + [2] * 4 + [3] * 4
+    assert list(clean.alterloc_str) == [""] * 4 + ["E"] * 4 + ["B"] * 4

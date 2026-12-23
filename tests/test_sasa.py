@@ -260,3 +260,59 @@ def test_shape_complementarity_raises_without_interface_pairs():
             dots_per_sq_angstrom=6.0,
             search_radius=0.01,
         )
+
+def _single_frame(coor, frame):
+    single = Coor()
+    single.add_Model(coor.get_Models(frame))
+    return single
+
+
+def test_selection_based_surfaces_use_each_model_coordinates():
+    """With a selection, every model must be computed on its own coordinates."""
+    from .datafiles import PDB_2RRI
+
+    full = Coor(PDB_2RRI)
+    coor = Coor()
+    for frame in range(3):
+        coor.add_Model(full.get_Models(frame))
+
+    rec, lig = "resid < 20", "resid >= 20"
+    multi_sasa = analysis_sasa.sasa(coor, selection="protein")
+    multi_bsa = analysis_sasa.buried_surface_area(coor, rec, lig)
+    multi_sc = analysis_sasa.shape_complementarity(coor, rec, lig)
+
+    totals = []
+    for frame in range(3):
+        single = _single_frame(coor, frame)
+        ref_sasa = analysis_sasa.sasa(single, selection="protein")[0]["total"]
+        ref_bsa = analysis_sasa.buried_surface_area(single, rec, lig)[0]
+        ref_sc = analysis_sasa.shape_complementarity(single, rec, lig)[0]
+        assert multi_sasa[frame]["total"] == pytest.approx(ref_sasa)
+        assert multi_bsa[frame]["buried_surface"] == pytest.approx(ref_bsa["buried_surface"])
+        assert multi_sc[frame]["shape_complementarity"] == pytest.approx(
+            ref_sc["shape_complementarity"]
+        )
+        totals.append(ref_sasa)
+
+    # The NMR models differ, so the per-model values must differ too.
+    assert len(set(round(t, 3) for t in totals)) == 3
+
+
+def test_alpha_carbon_is_not_calcium_without_element_column(tmp_path):
+    """Without an element column, CA atoms must get a carbon radius."""
+    from .datafiles import PDB_1Y0M
+
+    lines = []
+    for line in open(PDB_1Y0M):
+        if line.startswith(("ATOM", "HETATM")):
+            line = line[:76].rstrip("\n") + "\n"
+        lines.append(line)
+    path = tmp_path / "no_element.pdb"
+    path.write_text("".join(lines))
+
+    with_elem = analysis_sasa.sasa(Coor(PDB_1Y0M))[0]["total"]
+    without_elem = analysis_sasa.sasa(Coor(str(path)))[0]["total"]
+    assert without_elem == pytest.approx(with_elem, rel=1e-6)
+
+    assert analysis_sasa._infer_element_from_name("CA", "ALA") == "C"
+    assert analysis_sasa._infer_element_from_name("CA", "CA") == "CA"

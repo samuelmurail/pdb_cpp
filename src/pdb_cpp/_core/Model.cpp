@@ -1,5 +1,7 @@
 #include <cstring>
 #include <iomanip>
+#include <stdexcept>
+#include <string>
 
 #include "Model.h"
 #include "select.h"
@@ -76,6 +78,7 @@ vector<bool> Model::select_tokens(const Token &tokens) const {
     vector<bool> new_bool_list;
     string logical;
     bool not_flag = false;
+    bool has_operand = false;
     float distance = 0.0;
 
     // Case for simple selection
@@ -86,6 +89,14 @@ vector<bool> Model::select_tokens(const Token &tokens) const {
 
             // Case: simple operator-based or keyword-based selection
             if (KEYWORDS.count(first)) {
+                if (token_list.size() < 2) {
+                    throw invalid_argument("Invalid selection string: no value given for '" + first + "'");
+                }
+                for (size_t i = 1; i < token_list.size(); ++i) {
+                    if (!token_list[i].is_string()) {
+                        throw invalid_argument("Invalid selection string near '" + first + "'");
+                    }
+                }
                 if (token_list.size() >= 3 && token_list[1].is_string() && is_operator(token_list[1].as_string())) {
                     return simple_select_atoms(first, {token_list[2].as_string()}, token_list[1].as_string());
                 } else {
@@ -101,30 +112,46 @@ vector<bool> Model::select_tokens(const Token &tokens) const {
     }
 
     // Nested structure
+    if (!tokens.is_list()) {
+        throw invalid_argument("Invalid selection string: unknown keyword '" + tokens.as_string() + "'");
+    }
     const auto &nested_tokens = tokens.as_list();
+    if (nested_tokens.empty()) {
+        throw invalid_argument("Invalid selection string: empty selection");
+    }
     for (size_t i = 0; i < nested_tokens.size(); ++i) {
         const Token &tok = nested_tokens[i];
 
         if (tok.is_string()) {
             string token_str = tok.as_string();
             if (token_str == "and" || token_str == "or") {
+                if (!has_operand || !logical.empty() || not_flag) {
+                    throw invalid_argument("Invalid selection string: misplaced '" + token_str + "'");
+                }
                 logical = token_str;
                 bool_list = std::move(new_bool_list);
                 new_bool_list.clear();
                 continue;
             } else if (token_str == "not") {
-                not_flag = true;
+                not_flag = !not_flag;
                 continue;
             }
             else if (token_str == "within") {
                 const auto &token_list = tokens.as_list();
+                if (token_list.size() != 4 || !token_list[1].is_string()) {
+                    throw invalid_argument("Invalid selection string: expected 'within <distance> of <selection>'");
+                }
                 distance = stof(token_list[1].as_string());
                 new_bool_list = select_tokens(token_list[3]);
                 return dist_under_index(*this, new_bool_list, distance);
             }
         }
 
+        if (has_operand && logical.empty()) {
+            throw invalid_argument("Invalid selection string: missing 'and'/'or' between terms");
+        }
         new_bool_list = select_tokens(tok);
+        has_operand = true;
 
         if (not_flag) {
             for (size_t j = 0; j < new_bool_list.size(); ++j) {
@@ -133,7 +160,7 @@ vector<bool> Model::select_tokens(const Token &tokens) const {
             not_flag = false;
         }
 
-        if (!bool_list.empty() && !logical.empty()) {
+        if (!logical.empty()) {
             const size_t n = bool_list.size();
             if (new_bool_list.size() != n) {
                 throw runtime_error("Mismatched boolean vector sizes in logical operation.");
@@ -154,6 +181,10 @@ vector<bool> Model::select_tokens(const Token &tokens) const {
         }
     }
 
+    if (!logical.empty() || not_flag) {
+        throw invalid_argument("Invalid selection string: selection ends with an operator");
+    }
+
     return new_bool_list;
 }
 
@@ -163,6 +194,11 @@ vector<bool> Model::select_atoms(const string selection) const{
 }
 
 Model Model::select_index(const vector<bool> &indexes) const {
+    if (indexes.size() != size()) {
+        throw invalid_argument(
+            "Selection mask length (" + to_string(indexes.size()) +
+            ") does not match the number of atoms (" + to_string(size()) + ")");
+    }
     Model selected;
     selected.clear();
 
@@ -204,10 +240,12 @@ vector<array<char, 2>> Model::get_uniq_chain() const{
     unordered_set<string> uniq_chains;
     vector<array<char, 2>> uniq_chain;
 
-    for (const auto &chain : chain_) {
-        string chain_str(chain.data(), strnlen(chain.data(), 2));
-        if (uniq_chains.insert(chain_str).second) {
-            uniq_chain.push_back(chain);
+    // Deduplicate on the full chain ID; note the returned fixed-size arrays
+    // only hold the first character, use get_chain_str()-based helpers for
+    // multi-character chain IDs.
+    for (size_t i = 0; i < chain_.size(); ++i) {
+        if (uniq_chains.insert(get_chain_id(i)).second) {
+            uniq_chain.push_back(chain_[i]);
         }
     }
 

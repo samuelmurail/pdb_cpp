@@ -55,6 +55,8 @@ myst_enable_extensions = [
     'dollarmath',
     'amsmath',
 ]
+# Generate anchors for h1-h3 so pages can link to sections, e.g. io.md#writing-output
+myst_heading_anchors = 3
 
 
 # -- Options for HTML output -------------------------------------------------
@@ -83,6 +85,3 @@ autodoc_mock_imports = ["pytest"]
 # (pybind classes expose many members and trigger "stub file not found" warnings).
 numpydoc_class_members_toctree = False
 autosummary_generate = True
-
-# Exclude generated index page from direct rendering
-exclude_patterns = ['modules.rst']

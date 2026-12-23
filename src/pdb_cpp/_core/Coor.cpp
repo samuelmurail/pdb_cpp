@@ -4,6 +4,7 @@
 #include <unordered_set>
 #include <string>
 #include <fstream>
+#include <algorithm>
 #include <cctype>
 #include <stdexcept>
 
@@ -23,6 +24,21 @@ bool endswith(string const &fullString, string const &ending) {
     } else {
         return false;
     }
+}
+
+static string to_lower_copy(string value) {
+    transform(value.begin(), value.end(), value.begin(),
+              [](unsigned char c) { return static_cast<char>(tolower(c)); });
+    return value;
+}
+
+// Format name from the file extension (case-insensitive), or "" if unknown.
+static string format_from_extension(const string &filename) {
+    const string lower = to_lower_copy(filename);
+    for (const char *ext : {"pdb", "cif", "pqr", "gro"}) {
+        if (endswith(lower, string(".") + ext)) return ext;
+    }
+    return "";
 }
 
 void Coor::clear()
@@ -60,13 +76,8 @@ bool Coor::read(const string &filename, const string &format) {
     }
     clear();
 
-    string fmt = format;
-    if (fmt.empty()) {
-        if (endswith(filename, ".pdb")) fmt = "pdb";
-        else if (endswith(filename, ".cif")) fmt = "cif";
-        else if (endswith(filename, ".pqr")) fmt = "pqr";
-        else if (endswith(filename, ".gro")) fmt = "gro";
-    }
+    string fmt = to_lower_copy(format);
+    if (fmt.empty()) fmt = format_from_extension(filename);
 
     if (fmt == "pdb") {
         *this = PDB_parse(filename);
@@ -89,19 +100,13 @@ bool Coor::read(const string &filename, const string &format) {
 }
 
 bool Coor::write(const string &filename) const {
-    if (endswith(filename, ".pdb")) {
-        // cout << "Writing PDB file: " << filename << endl;
-        return PDB_write(*this, filename);
-    }
-    if (endswith(filename, ".cif")) {
-        return MMCIF_write(*this, filename);
-    }
-    if (endswith(filename, ".pqr")) {
-        return PQR_write(*this, filename);
-    }
-    if (endswith(filename, ".gro")) {
-        return GRO_write(*this, filename);
-    }
+    const string fmt = format_from_extension(filename);
+    if (fmt == "pdb") return PDB_write(*this, filename);
+    if (fmt == "cif") return MMCIF_write(*this, filename);
+    if (fmt == "pqr") return PQR_write(*this, filename);
+    if (fmt == "gro") return GRO_write(*this, filename);
+    cerr << "Error: unknown output format for file " << filename
+         << " (expected .pdb, .cif, .pqr or .gro)" << endl;
     return false;
 }
 
@@ -126,8 +131,20 @@ Coor Coor::select_bool_index(const vector<bool> &indexes) const {
     selected.symmetry = symmetry;
     selected.active_model = active_model;
 
+    if (models_.empty()) {
+        if (!indexes.empty()) {
+            throw invalid_argument("Selection mask given for a structure without models");
+        }
+        return selected;
+    }
+
     unordered_map<int, int> index_dict;
-    const vector<int> &num_list = models_[active_model].get_num();
+    const vector<int> &num_list = models_[resolve_frame(-1)].get_num();
+    if (indexes.size() != num_list.size()) {
+        throw invalid_argument(
+            "Selection mask length (" + to_string(indexes.size()) +
+            ") does not match the number of atoms (" + to_string(num_list.size()) + ")");
+    }
     int new_serial = 1;
     for (size_t i = 0; i < indexes.size(); ++i) {
         if (indexes[i]) {
@@ -184,7 +201,7 @@ vector<array<char, 2>> Coor::get_uniq_chain() const {
     if (models_.empty()) {
         throw runtime_error("No models available");
     }
-    return models_[active_model].get_uniq_chain();
+    return models_[resolve_frame(-1)].get_uniq_chain();
 }
 
 vector<string> Coor::get_uniq_chain_str() const {
@@ -193,7 +210,7 @@ vector<string> Coor::get_uniq_chain_str() const {
         return chains;
     }
     unordered_set<string> seen;
-    for (const string &chain : models_[active_model].get_chain_str()) {
+    for (const string &chain : models_[resolve_frame(-1)].get_chain_str()) {
         if (seen.insert(chain).second) {
             chains.push_back(chain);
         }
@@ -432,7 +449,7 @@ unordered_map<string, string> Coor::get_aa_DL_seq(bool gap_in_seq, size_t frame)
     vector<string> chain_keys;
     unordered_set<string> seen;
     for (int idx : ca_index) {
-        string chain_id = chain_to_string(chain_array[idx]);
+        string chain_id = models_[frame].get_chain_id(static_cast<size_t>(idx));
         if (seen.insert(chain_id).second) {
             chain_keys.push_back(chain_id);
         }
@@ -508,9 +525,27 @@ unordered_map<string, string> Coor::get_aa_na_seq(bool gap_in_seq, size_t frame)
 }
 
 Coor Coor::remove_incomplete_backbone_residues(const vector<string> &back_atom) const {
-    Coor no_alter_loc = select_atoms("protein and not altloc B C D");
-    if (no_alter_loc.model_size() == 0) {
-        return no_alter_loc;
+    Coor protein = select_atoms("protein");
+    if (protein.model_size() == 0) {
+        return protein;
+    }
+
+    // Alternate locations: per residue keep atoms without an altloc and those
+    // of the first altloc that appears (usually "A"), whatever its letter.
+    Coor no_alter_loc;
+    {
+        const Model &model = protein.get_Models(0);
+        const auto &altlocs = model.get_alterloc();
+        const vector<int> &residues = model.get_uniqresid();
+        unordered_map<int, char> first_altloc;
+        vector<bool> keep(model.size(), true);
+        for (size_t i = 0; i < model.size(); ++i) {
+            const char alt = altlocs[i][0];
+            if (alt == '\0' || alt == ' ') continue;
+            auto it = first_altloc.emplace(residues[i], alt).first;
+            keep[i] = (it->second == alt);
+        }
+        no_alter_loc = protein.select_bool_index(keep);
     }
 
     string name_sel = "name";
@@ -528,16 +563,18 @@ Coor Coor::remove_incomplete_backbone_residues(const vector<string> &back_atom) 
         return no_alter_loc;
     }
 
-    unordered_map<int, int> counts;
-    for (int resid : uniq_resid) {
-        counts[resid] += 1;
+    // A residue is complete when it has each backbone atom exactly once.
+    unordered_map<int, vector<string>> names_per_residue;
+    for (size_t i = 0; i < uniq_resid.size(); ++i) {
+        names_per_residue[uniq_resid[i]].push_back(string(bb_model.get_name()[i].data()));
     }
+    vector<string> expected_names(back_atom.begin(), back_atom.end());
+    sort(expected_names.begin(), expected_names.end());
 
     vector<int> to_remove;
-    to_remove.reserve(counts.size());
-    int expected = static_cast<int>(back_atom.size());
-    for (const auto &kv : counts) {
-        if (kv.second != expected) {
+    for (auto &kv : names_per_residue) {
+        sort(kv.second.begin(), kv.second.end());
+        if (kv.second != expected_names) {
             to_remove.push_back(kv.first);
         }
     }
@@ -546,6 +583,7 @@ Coor Coor::remove_incomplete_backbone_residues(const vector<string> &back_atom) 
         return no_alter_loc;
     }
 
+    sort(to_remove.begin(), to_remove.end());
     string remove_sel = "not residue";
     for (int resid : to_remove) {
         remove_sel += " " + to_string(resid);

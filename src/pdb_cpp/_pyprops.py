@@ -8,6 +8,8 @@ behave more naturally from Python, including NumPy-friendly field access and
 optional PDB-ID loading.
 """
 
+import os
+
 import numpy as np
 
 from .core import Coor, Model
@@ -39,20 +41,33 @@ class _FieldProxy:
         return getattr(self._target, self._getter)()
 
     def _get_array(self):
-        return np.asarray(self._raw(), dtype=float)
+        raw = self._raw()
+        if len(raw) and isinstance(raw[0], (list, tuple)):
+            # Fixed-size char arrays (name, resname, chain, ...) -> strings.
+            return np.array(["".join(v).split("\x00", 1)[0] for v in raw])
+        return np.asarray(raw)
 
     def _normalize_indices(self, index, size):
-        if np.isscalar(index):
-            return [int(index)]
         if isinstance(index, slice):
             return list(range(size))[index]
 
-        idx_arr = np.asarray(index)
-        if idx_arr.dtype == bool:
-            if idx_arr.size != size:
-                raise IndexError("Boolean index must match field length")
-            return np.flatnonzero(idx_arr).tolist()
-        return [int(i) for i in idx_arr.tolist()]
+        if np.isscalar(index):
+            indices = [int(index)]
+        else:
+            idx_arr = np.asarray(index)
+            if idx_arr.dtype == bool:
+                if idx_arr.size != size:
+                    raise IndexError("Boolean index must match field length")
+                return np.flatnonzero(idx_arr).tolist()
+            indices = [int(i) for i in idx_arr.ravel().tolist()]
+
+        normalized = []
+        for i in indices:
+            j = i + size if i < 0 else i
+            if not 0 <= j < size:
+                raise IndexError(f"Index {i} out of range for field of length {size}")
+            normalized.append(j)
+        return normalized
 
     def __getitem__(self, index):
         raw = self._raw()
@@ -100,9 +115,11 @@ class _FieldProxy:
     def __ne__(self, other):
         return not self.__eq__(other)
 
-    def __array__(self, dtype=None):
+    def __array__(self, dtype=None, copy=None):
+        if copy is False:
+            raise ValueError("A copy is always needed to build an array from this field")
         arr = self._get_array()
-        return arr.astype(dtype) if dtype is not None else arr
+        return arr.astype(dtype, copy=False) if dtype is not None else arr
 
 
 _coor_init = Coor.__init__
@@ -160,12 +177,47 @@ def _coor_init_with_pdb_id(
             cache_dir=cache_dir,
             force_download=force_download,
         )
-        self.read(local_path, format)
+        _read_or_raise(self, local_path, format)
     elif coor_in is not None:
-        self.read(coor_in, format)
+        _read_or_raise(self, coor_in, format)
+
+
+def _read_or_raise(coor, path, format=""):
+    """Read ``path`` into ``coor``; raise instead of leaving it empty."""
+    path = os.fspath(path)
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"No such coordinate file: {path!r}")
+    if not coor.read(path, format):
+        hint = f"format {format!r}" if format else "its extension"
+        raise ValueError(
+            f"Could not read any atoms from {path!r} using {hint}; supported "
+            "formats are 'pdb', 'cif', 'pqr' and 'gro'."
+        )
 
 
 Coor.__init__ = _coor_init_with_pdb_id
+
+
+def _in_file_chain_order(method):
+    """Wrap a C++ method returning ``{chain: sequence}`` so the chains come in
+    file order. The C++ side uses an unordered map, whose iteration order
+    differs between standard libraries (e.g. MSVC vs libstdc++/libc++)."""
+
+    def wrapper(self, *args, **kwargs):
+        sequences = method(self, *args, **kwargs)
+        ordered = {chain: sequences[chain] for chain in self.get_uniq_chain_str() if chain in sequences}
+        # Chains missing from the active model (if any) keep a stable order.
+        for chain in sorted(sequences):
+            ordered.setdefault(chain, sequences[chain])
+        return ordered
+
+    wrapper.__name__ = method.__name__
+    wrapper.__doc__ = method.__doc__
+    return wrapper
+
+
+for _name in ("get_aa_seq", "get_aa_DL_seq", "get_aa_na_seq"):
+    setattr(Coor, _name, _in_file_chain_order(getattr(Coor, _name)))
 
 
 def _char_array_to_str_list(array_like):

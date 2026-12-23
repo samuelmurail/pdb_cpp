@@ -112,27 +112,36 @@ TokenList split(const string &str)
     return tokens;
 }
 
-// Recursive parser
-TokenList parse_parentheses(const TokenList &tokens, size_t start) {
+// Recursive parser. `i` is advanced past the closing parenthesis of the
+// current group so that the caller resumes right after the matching ")".
+static TokenList parse_parentheses_impl(const TokenList &tokens, size_t &i, bool nested) {
     TokenList result;
-    size_t i = start;
 
     while (i < tokens.size()) {
         if (tokens[i].is_string() && tokens[i].as_string() == "(") {
-            TokenList nested = parse_parentheses(tokens, i + 1);
-            result.emplace_back(nested);
-            while (i < tokens.size() && !(tokens[i].is_string() && tokens[i].as_string() == ")")) {
-                ++i;
-            }
+            ++i;
+            result.emplace_back(parse_parentheses_impl(tokens, i, true));
+            continue;
         } else if (tokens[i].is_string() && tokens[i].as_string() == ")") {
+            if (!nested) {
+                throw runtime_error("Invalid selection string: unbalanced ')'");
+            }
+            ++i;
             return result;
-        } else {
-            result.emplace_back(tokens[i]);
         }
+        result.emplace_back(tokens[i]);
         ++i;
     }
 
+    if (nested) {
+        throw runtime_error("Invalid selection string: missing ')'");
+    }
     return result;
+}
+
+TokenList parse_parentheses(const TokenList &tokens, size_t start) {
+    size_t i = start;
+    return parse_parentheses_impl(tokens, i, false);
 }
 
 TokenList parse_keywords(const TokenList &tokens)
@@ -195,10 +204,19 @@ TokenList parse_within(const TokenList& tokens) {
             const auto& sublist = tokens[i].as_list();
             if (!sublist.empty() && sublist[0].is_string() && sublist[0].as_string() == "within") {
                 TokenList new_token = sublist;
+                if (sublist.size() != 3 || !sublist[2].is_string() || sublist[2].as_string() != "of") {
+                    throw runtime_error("Invalid selection string: expected 'within <distance> of <selection>'");
+                }
+                if (i + 1 >= tokens.size()) {
+                    throw runtime_error("Invalid selection string: missing selection after 'within ... of'");
+                }
                 if (tokens[i + 1].is_list() || (tokens[i + 1].is_string() && tokens[i + 1].as_string() != "not")) {
                     new_token.emplace_back(tokens[i + 1]);
                     ++i;
                 } else {
+                    if (i + 2 >= tokens.size()) {
+                        throw runtime_error("Invalid selection string: missing selection after 'not'");
+                    }
                     new_token.emplace_back(Token(TokenList{tokens[i + 1], tokens[i + 2]}));
                     i += 2;
                 }
@@ -220,21 +238,25 @@ Token parse_selection(string selection)
 {
 
     // Add spaces around operators and parentheses
-    for (const string &op : initializer_list<string>{"!=", "==", "<=", ">=", ":", "and", "or", "not", "(", ")", "<", ">", }) {
+    for (const string &op : initializer_list<string>{"!=", "==", "<=", ">=", ":", "(", ")", "<", ">", }) {
         replace_all(selection, op, " " + op + " ");
     }
 
-    // Replace nicknames with their corresponding values.
-    // Longest keys are processed first so that a shorter nickname that is a
-    // substring of a longer one (e.g. "nucleic" inside "nucleic_back") cannot
-    // consume it before the longer nickname gets a chance to match.
-    vector<pair<string, string>> sorted_nicknames(NICKNAMES.begin(), NICKNAMES.end());
-    sort(sorted_nicknames.begin(), sorted_nicknames.end(),
-         [](const pair<string, string> &a, const pair<string, string> &b) {
-             return a.first.size() > b.first.size();
-         });
-    for (const auto &pair : sorted_nicknames) {
-        replace_all(selection, pair.first, pair.second);
+    // Replace nicknames (whole words only) with their parenthesised values,
+    // so that e.g. "not backbone" negates the whole nickname definition.
+    {
+        istringstream iss(selection);
+        string word;
+        string expanded;
+        while (iss >> word) {
+            auto it = NICKNAMES.find(word);
+            if (it != NICKNAMES.end()) {
+                expanded += " ( " + it->second + " ) ";
+            } else {
+                expanded += " " + word;
+            }
+        }
+        selection = expanded;
     }
 
     TokenList tokens = split(selection);
@@ -256,11 +278,48 @@ Token parse_selection(string selection)
     return tokens;
 }
 
+// Parse numeric "isin" values, supporting inclusive ranges written as
+// "a : b" or "a to b" (e.g. "resid 1:10", "resid 1 to 10").
+template <typename T, typename Conv>
+static vector<pair<T, T>> parse_numeric_values(const vector<string> &values, Conv conv) {
+    vector<pair<T, T>> ranges;
+    for (size_t k = 0; k < values.size(); ++k) {
+        if (values[k] == ":" || values[k] == "to") {
+            throw invalid_argument("Invalid selection string: range without start value");
+        }
+        T lo = conv(values[k]);
+        if (k + 1 < values.size() &&
+            (values[k + 1] == ":" || values[k + 1] == "to")) {
+            if (k + 2 >= values.size()) {
+                throw invalid_argument("Invalid selection string: range without end value");
+            }
+            T hi = conv(values[k + 2]);
+            ranges.emplace_back(min(lo, hi), max(lo, hi));
+            k += 2;
+        } else {
+            ranges.emplace_back(lo, lo);
+        }
+    }
+    return ranges;
+}
+
+template <typename T>
+static bool in_ranges(T val, const vector<pair<T, T>> &ranges) {
+    for (const auto &r : ranges) {
+        if (val >= r.first && val <= r.second) return true;
+    }
+    return false;
+}
+
 vector<bool> simple_select_atoms_model(const Model &model, const string &column, const vector<string> &values, const string &op)
 {
     size_t n = model.size();
     vector<bool> result(n, false);
     string only_val;
+
+    if (values.empty()) {
+        throw invalid_argument("Invalid selection string: no value given for '" + column + "'");
+    }
 
     if (0) {
         cout << "column: " << column << endl;
@@ -317,11 +376,17 @@ vector<bool> simple_select_atoms_model(const Model &model, const string &column,
         } else {
             throw invalid_argument("Unsupported operator for 'name'");
         }
-    } else if (column == "x" || column == "y" || column == "z" || column == "occ" || column == "beta") {
+    } else if (column == "x" || column == "y" || column == "z" || column == "occ" || column == "occupancy" || column == "beta") {
         const vector<float> &model_val = (column == "x") ? model.get_x() : (column == "y") ? model.get_y()
                                                                        : (column == "z")   ? model.get_z()
-                                                                       : (column == "occ") ? model.get_occ()
+                                                                       : (column == "occ" || column == "occupancy") ? model.get_occ()
                                                                                            : model.get_beta();
+        if (op == "isin") {
+            const auto ranges = parse_numeric_values<float>(values, [](const string &v) { return stof(v); });
+            for (size_t i = 0; i < n; ++i)
+                result[i] = in_ranges(model_val[i], ranges);
+            return result;
+        }
         float val = stof(values[0]);
         if (op == "==") {
             for (size_t i = 0; i < n; ++i) {
@@ -366,6 +431,12 @@ vector<bool> simple_select_atoms_model(const Model &model, const string &column,
     } else if (column == "resid" || column == "residue" || column == "num") {
         const vector<int> &model_val = (column == "resid") ? model.get_resid() : (column == "residue") ? model.get_uniqresid()
                                                                                                          : model.get_num();
+        if (op == "isin") {
+            const auto ranges = parse_numeric_values<int>(values, [](const string &v) { return stoi(v); });
+            for (size_t i = 0; i < n; ++i)
+                result[i] = in_ranges(model_val[i], ranges);
+            return result;
+        }
         int val = stoi(values[0]);
         if (op == "==") {
             for (size_t i = 0; i < n; ++i) {

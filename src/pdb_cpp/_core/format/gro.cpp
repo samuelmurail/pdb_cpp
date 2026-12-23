@@ -15,6 +15,7 @@
 //
 // Coordinates are stored internally in Ångströms (1 nm = 10 Å).
 
+#include <cmath>
 #include <cctype>
 #include <cstring>
 #include <iomanip>
@@ -23,6 +24,8 @@
 #include <vector>
 
 #include "../Model.h"
+
+static const double kGroPi = 3.14159265358979323846;
 #include "../Coor.h"
 
 using namespace std;
@@ -71,6 +74,7 @@ Coor GRO_parse(const string& filename) {
     int line_index = 0;      // position within current frame (0 = title, 1 = count, 2..count+1 = atoms, count+2 = box)
     int uniq_resid = -1;
     int old_resid = -99999999;
+    string old_rname;
 
     Model model;
     model.clear();
@@ -100,9 +104,12 @@ Coor GRO_parse(const string& filename) {
             float y = stof(line.substr(28, 8)) * 10.0f;
             float z = stof(line.substr(36, 8)) * 10.0f;
 
-            if (resid != old_resid) {
+            // GRO has no chain column: also split on residue-name changes
+            // (e.g. consecutive molecules that reuse the same number).
+            if (resid != old_resid || rname != old_rname) {
                 ++uniq_resid;
                 old_resid = resid;
+                old_rname = rname;
             }
 
             // Build arrays
@@ -144,23 +151,35 @@ Coor GRO_parse(const string& filename) {
             continue;
         }
         if (line_index == 2 + num_atoms) {
-            // Box vectors line — parse into crystal_pack (orthorhombic approximation)
-            // GRO box: v1x v2y v3z [v1y v1z v2x v2z v3x v3y]  all in nm
+            // Box line: v1x v2y v3z [v1y v1z v2x v2z v3x v3y], in nm.
             istringstream iss(line);
-            float v1x = 0, v2y = 0, v3z = 0;
-            if (iss >> v1x >> v2y >> v3z) {
-                // Convert nm → Å and build a CRYST1-like representation
-                // For orthorhombic boxes: a=v1x, b=v2y, c=v3z, angles=90
-                ostringstream cryst;
-                cryst << "CRYST1"
-                      << setw(9) << fixed << setprecision(3) << v1x * 10.0f
-                      << setw(9) << fixed << setprecision(3) << v2y * 10.0f
-                      << setw(9) << fixed << setprecision(3) << v3z * 10.0f
-                      << setw(7) << fixed << setprecision(2) << 90.0f
-                      << setw(7) << fixed << setprecision(2) << 90.0f
-                      << setw(7) << fixed << setprecision(2) << 90.0f
-                      << " P 1         1\n";
-                coor.crystal_pack.set_CRYST1_pdb(cryst.str());
+            vector<double> box;
+            double value;
+            while (iss >> value) box.push_back(value);
+            if (box.size() == 3 || box.size() == 9) {
+                double v1[3] = {box[0], 0.0, 0.0};
+                double v2[3] = {0.0, box[1], 0.0};
+                double v3[3] = {0.0, 0.0, box[2]};
+                if (box.size() == 9) {
+                    v1[1] = box[3]; v1[2] = box[4];
+                    v2[0] = box[5]; v2[2] = box[6];
+                    v3[0] = box[7]; v3[1] = box[8];
+                }
+                auto norm = [](const double *v) { return sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); };
+                auto angle = [&](const double *u, const double *v) {
+                    const double nu = norm(u), nv = norm(v);
+                    if (nu == 0.0 || nv == 0.0) return 90.0;
+                    double cosine = (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) / (nu * nv);
+                    cosine = max(-1.0, min(1.0, cosine));
+                    return acos(cosine) * 180.0 / kGroPi;
+                };
+                const double a = norm(v1), b = norm(v2), c = norm(v3);
+                if (a > 0.0 && b > 0.0 && c > 0.0) {
+                    coor.crystal_pack.set_cell(
+                        static_cast<float>(a * 10.0), static_cast<float>(b * 10.0), static_cast<float>(c * 10.0),
+                        static_cast<float>(angle(v2, v3)), static_cast<float>(angle(v1, v3)),
+                        static_cast<float>(angle(v1, v2)));
+                }
             }
 
             // Save current model
@@ -169,6 +188,7 @@ Coor GRO_parse(const string& filename) {
                 model.clear();
                 uniq_resid = -1;
                 old_resid = -99999999;
+                old_rname.clear();
             }
 
             // Reset for next frame
@@ -218,17 +238,32 @@ static string get_gro_string(const Coor& coor) {
                 << "\n";
         }
 
-        // Box vectors line (from crystal_pack if available, otherwise zeros)
-        string cryst = coor.crystal_pack.get_pdb_crystal_pack();
-        if (cryst.size() > 40) {
-            // Parse back the a, b, c from the CRYST1 string
-            float a = stof(cryst.substr(6, 9)) / 10.0f;   // Å → nm
-            float b = stof(cryst.substr(15, 9)) / 10.0f;
-            float c = stof(cryst.substr(24, 9)) / 10.0f;
+        // Box line built from the unit cell (zeros when there is none).
+        const CrystalPack &cell = coor.crystal_pack;
+        if (cell.has_cell()) {
+            const double deg = kGroPi / 180.0;
+            const double a = cell.a() / 10.0, b = cell.b() / 10.0, c = cell.c() / 10.0;  // Å → nm
+            const double cos_alpha = cos(cell.alpha() * deg);
+            const double cos_beta = cos(cell.beta() * deg);
+            const double cos_gamma = cos(cell.gamma() * deg);
+            const double sin_gamma = sin(cell.gamma() * deg);
+            const double v2x = b * cos_gamma, v2y = b * sin_gamma;
+            const double v3x = c * cos_beta;
+            const double v3y = sin_gamma != 0.0 ? c * (cos_alpha - cos_beta * cos_gamma) / sin_gamma : 0.0;
+            const double v3z = sqrt(max(0.0, c * c - v3x * v3x - v3y * v3y));
+            auto clean = [](double v) { return fabs(v) < 5e-6 ? 0.0 : v; };
             oss << setw(10) << fixed << setprecision(5) << a
-                << setw(10) << fixed << setprecision(5) << b
-                << setw(10) << fixed << setprecision(5) << c
-                << "\n";
+                << setw(10) << fixed << setprecision(5) << clean(v2y)
+                << setw(10) << fixed << setprecision(5) << clean(v3z);
+            if (clean(v2x) != 0.0 || clean(v3x) != 0.0 || clean(v3y) != 0.0) {
+                oss << setw(10) << fixed << setprecision(5) << 0.0     // v1y
+                    << setw(10) << fixed << setprecision(5) << 0.0     // v1z
+                    << setw(10) << fixed << setprecision(5) << clean(v2x)
+                    << setw(10) << fixed << setprecision(5) << 0.0     // v2z
+                    << setw(10) << fixed << setprecision(5) << clean(v3x)
+                    << setw(10) << fixed << setprecision(5) << clean(v3y);
+            }
+            oss << "\n";
         } else {
             oss << "   0.00000   0.00000   0.00000\n";
         }

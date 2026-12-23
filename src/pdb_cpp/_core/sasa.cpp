@@ -44,7 +44,10 @@ std::string trim_upper(const std::array<char, 5> &value) {
     return out;
 }
 
-std::string infer_element_from_name(const std::array<char, 5> &name) {
+// Guess the element from the atom name when the element column is empty.
+// Two-letter metals/halogens are recognised, except that "CA" is an alpha
+// carbon unless the residue itself is a calcium ion (resname "CA").
+std::string infer_element_from_name(const std::array<char, 5> &name, const std::string &resname) {
     std::string letters;
     letters.reserve(name.size());
     for (char ch : name) {
@@ -58,7 +61,8 @@ std::string infer_element_from_name(const std::array<char, 5> &name) {
     if (letters.size() >= 2) {
         const std::string pair = letters.substr(0, 2);
         if (pair == "CL" || pair == "BR" || pair == "SE" || pair == "NA" || pair == "MG" ||
-            pair == "ZN" || pair == "FE" || pair == "CA" || pair == "MN" || pair == "CU") {
+            pair == "ZN" || pair == "FE" || pair == "MN" || pair == "CU" ||
+            (pair == "CA" && resname == "CA")) {
             return pair;
         }
     }
@@ -70,7 +74,7 @@ std::string get_element_symbol(const Model &model, std::size_t index) {
     if (!elem.empty()) {
         return elem;
     }
-    return infer_element_from_name(model.get_name()[index]);
+    return infer_element_from_name(model.get_name()[index], trim_upper(model.get_resname()[index]));
 }
 
 bool is_hydrogen_like(const std::string &element) {

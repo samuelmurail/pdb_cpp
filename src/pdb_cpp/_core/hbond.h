@@ -5,6 +5,7 @@
 #include <cmath>
 #include <string>
 #include <vector>
+#include <algorithm>
 #include <array>
 #include <unordered_map>
 #include <limits>
@@ -258,10 +259,11 @@ inline std::array<float,3> reconstruct_backbone_NH(
     if (std::isnan(N[0]) || std::isnan(CA[0]) || std::isnan(C_prev[0]))
         return {NaN, NaN, NaN};
 
-    // Unit vector N → C(i-1)
+    // Unit vector N → C(i-1). The previous residue must be covalently bonded
+    // (peptide C-N ~1.33 Å): otherwise it is another chain or a chain break.
     float CN[3] = {N[0]-C_prev[0], N[1]-C_prev[1], N[2]-C_prev[2]};
     float n = norm3(CN);
-    if (n < 1e-6f) return {NaN, NaN, NaN};
+    if (n < 1e-6f || n > 2.0f) return {NaN, NaN, NaN};
     CN[0] /= n; CN[1] /= n; CN[2] /= n;
 
     // Unit vector N → CA
@@ -279,23 +281,51 @@ inline std::array<float,3> reconstruct_backbone_NH(
             N[2] + 1.01f*H[2]/hn};
 }
 
-// Reconstruct a sidechain H from the known heavy atom and one bonded neighbour,
-// using sp3-like tetrahedral geometry (bond angle ~109.5°, bond length 1.0 Å).
-// This is a minimal single-neighbour version for OH/NH2/SH/NH groups.
-// For atoms with a single known bonded neighbour B–D–H, the H is placed along
-// the extension of B→D at 1.0 Å.
+// Reconstruct a sidechain H on heavy atom D from its bonded heavy neighbours:
+// the H points away from the neighbours, along the sum of the unit vectors
+// B_i → D (the extension of B → D for one neighbour, the external bisector
+// for ring/sp2 atoms with two neighbours), at bond_len Å.
 inline std::array<float,3> reconstruct_sidechain_H(
-        const std::array<float,3> &D, const std::array<float,3> &B,
+        const std::array<float,3> &D,
+        const std::vector<std::array<float,3>> &neighbours,
         float bond_len = 1.0f) {
-    float v[3] = {D[0]-B[0], D[1]-B[1], D[2]-B[2]};
-    float n = norm3(v);
-    if (n < 1e-6f) {
-        constexpr float NaN = std::numeric_limits<float>::quiet_NaN();
-        return {NaN, NaN, NaN};
+    constexpr float NaN = std::numeric_limits<float>::quiet_NaN();
+    float v[3] = {0.0f, 0.0f, 0.0f};
+    for (const auto &B : neighbours) {
+        float u[3] = {D[0]-B[0], D[1]-B[1], D[2]-B[2]};
+        float n = norm3(u);
+        if (n < 1e-6f) return {NaN, NaN, NaN};
+        v[0] += u[0]/n; v[1] += u[1]/n; v[2] += u[2]/n;
     }
+    float n = norm3(v);
+    if (neighbours.empty() || n < 1e-6f) return {NaN, NaN, NaN};
     return {D[0] + bond_len*v[0]/n,
             D[1] + bond_len*v[1]/n,
             D[2] + bond_len*v[2]/n};
+}
+
+// Covalently bonded heavy-atom neighbours of a donor heavy atom.
+inline std::vector<std::string> donor_neighbours(const std::string &resname, const std::string &heavy) {
+    const bool his = resname == "HIS" || resname == "HSD" || resname == "HSE" || resname == "HSP" ||
+                     resname == "HID" || resname == "HIE" || resname == "HIP";
+    if (heavy == "NZ") return {"CE"};
+    if (heavy == "NE" ) return {"CD", "CZ"};
+    if (heavy == "NH1" || heavy == "NH2") return {"CZ"};
+    if (heavy == "ND2") return {"CG"};
+    if (heavy == "NE1") return {"CD1", "CE2"};
+    if (heavy == "ND1") return {"CG", "CE1"};
+    if (heavy == "NE2") return his ? std::vector<std::string>{"CD2", "CE1"} : std::vector<std::string>{"CD"};
+    if (heavy == "OG" || heavy == "OG1" || heavy == "SG") return {"CB"};
+    if (heavy == "OH") return {"CZ"};
+    if (heavy == "OD1" || heavy == "OD2") return {"CG"};
+    if (heavy == "OE1" || heavy == "OE2") return {"CD"};
+    // Nucleic-acid base donors.
+    if (heavy == "N1") return {"C2", "C6"};
+    if (heavy == "N2") return {"C2"};
+    if (heavy == "N3") return {"C2", "C4"};
+    if (heavy == "N4") return {"C4"};
+    if (heavy == "N6") return {"C6"};
+    return {};
 }
 
 // ─── Donor list builder ───────────────────────────────────────────────────────
@@ -339,6 +369,10 @@ inline std::vector<DonorAtom> get_donors_for_residue(
     // 2. Sidechain donors from table
     auto it = donor_table.find(resname);
     if (it == donor_table.end()) return donors;
+    // Heavy atoms that already received a reconstructed H: several table
+    // entries (e.g. LYS NZ/HZ1-3) would otherwise rebuild the same H and
+    // report the same H-bond more than once.
+    std::vector<std::string> reconstructed;
     for (const auto &entry : it->second) {
         const std::string &heavy = entry.first;
         const std::string &hname = entry.second;
@@ -351,31 +385,16 @@ inline std::vector<DonorAtom> get_donors_for_residue(
             H_xyz = find(uid, hname);
 
         if (std::isnan(H_xyz[0])) {
-            // Geometrically reconstruct: need one bonded neighbour
-            // Standard bonded neighbours by heavy atom role:
-            std::string neighbour;
-            if (heavy == "N" || heavy == "ND1" || heavy == "NE2" || heavy == "NE" || heavy == "NZ" ||
-                heavy == "NH1" || heavy == "NH2" || heavy == "ND2" || heavy == "NE1")
-                neighbour = "CA";  // fallback: connect N to CA
-            else if (heavy == "OG" || heavy == "OG1")
-                neighbour = "CB";
-            else if (heavy == "OH")
-                neighbour = "CZ";
-            else if (heavy == "SG")
-                neighbour = "CB";
-            else if (heavy == "OD1" || heavy == "OD2")
-                neighbour = "CG";
-            else if (heavy == "OE1" || heavy == "OE2")
-                neighbour = "CD";
-            else if (heavy == "N1" || heavy == "N2" || heavy == "N3" || heavy == "N4" || heavy == "N6")
-                neighbour = "C1'"; // nucleic acid
-            else
-                neighbour = "";
-
-            if (!neighbour.empty()) {
-                auto B_xyz = find(uid, neighbour);
-                if (!std::isnan(B_xyz[0]))
-                    H_xyz = reconstruct_sidechain_H(D_xyz, B_xyz);
+            if (std::find(reconstructed.begin(), reconstructed.end(), heavy) != reconstructed.end())
+                continue;
+            std::vector<std::array<float,3>> neighbour_xyz;
+            for (const auto &name : donor_neighbours(resname, heavy)) {
+                auto B_xyz = find(uid, name);
+                if (!std::isnan(B_xyz[0])) neighbour_xyz.push_back(B_xyz);
+            }
+            if (!neighbour_xyz.empty()) {
+                H_xyz = reconstruct_sidechain_H(D_xyz, neighbour_xyz);
+                reconstructed.push_back(heavy);
             }
         }
         if (!std::isnan(H_xyz[0]))
@@ -410,7 +429,6 @@ inline std::vector<HBond> compute_hbonds(
     // ── collect unique residues from donor_model ──────────────────────────
     const auto &d_uids    = donor_model.get_uniqresid();
     const auto &d_resnames= donor_model.get_resname();
-    const auto &d_chains  = donor_model.get_chain();
 
     // build ordered unique-resid list from donor_model
     std::vector<int> donor_uids_ordered;
@@ -427,7 +445,7 @@ inline std::vector<HBond> compute_hbonds(
         int uid = d_uids[i];
         if (uid_to_resname.find(uid) == uid_to_resname.end()) {
             uid_to_resname[uid] = char5_to_str(d_resnames[i]);
-            uid_to_chain[uid]   = char2_to_str(d_chains[i]);
+            uid_to_chain[uid]   = donor_model.get_chain_id(i);
         }
     }
 
@@ -481,7 +499,6 @@ inline std::vector<HBond> compute_hbonds(
     const auto &a_uids    = acceptor_model.get_uniqresid();
     const auto &a_resnames= acceptor_model.get_resname();
     const auto &a_names   = acceptor_model.get_name();
-    const auto &a_chains  = acceptor_model.get_chain();
     const auto &a_xs      = acceptor_model.get_x();
     const auto &a_ys      = acceptor_model.get_y();
     const auto &a_zs      = acceptor_model.get_z();
@@ -501,7 +518,7 @@ inline std::vector<HBond> compute_hbonds(
         if (it == ACCEPTOR_TABLE.end()) continue;
         for (const auto &acc : it->second) {
             if (an == acc) {
-                acceptors.push_back({a_uids[i], rn, char2_to_str(a_chains[i]),
+                acceptors.push_back({a_uids[i], rn, acceptor_model.get_chain_id(i),
                                      an, {a_xs[i], a_ys[i], a_zs[i]}});
             }
         }

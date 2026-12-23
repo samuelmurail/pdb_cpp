@@ -356,3 +356,48 @@ def test_pdb_short_lines_stable_across_reads(tmp_path):
 
 #     test = test.remove_overlap_chain()
 #     assert test.len == 431
+
+
+def test_field_access_follows_active_model():
+    """Getters and setters must act on the same (active) model."""
+    coor = Coor(PDB_2RRI)
+    x0 = list(coor.get_x(0))
+    x1 = list(coor.get_x(1))
+    assert x0[0] != x1[0]
+
+    coor.active_model = 1
+    assert coor.x[0] == pytest.approx(x1[0])
+    assert coor.xyz[0, 0] == pytest.approx(x1[0])
+    coor.x[0] = 99.0
+    assert coor.x[0] == pytest.approx(99.0)
+    assert coor.get_x(1)[0] == pytest.approx(99.0)
+    assert coor.get_x(0)[0] == pytest.approx(x0[0])
+
+
+def test_frame_and_index_bounds_are_checked():
+    coor = Coor(PDB_1Y0M)
+    with pytest.raises(IndexError):
+        coor.get_x(7)
+    with pytest.raises(IndexError):
+        coor.get_Models(5)
+    with pytest.raises(IndexError):
+        coor.active_model = 3
+    with pytest.raises(IndexError):
+        Coor().get_x()
+    with pytest.raises(IndexError):
+        coor.beta[10**6] = 3.0
+    with pytest.raises(ValueError):
+        coor.select_bool_index([False] * coor.len + [True] * 10)
+
+    coor.beta[-1] = 7.0
+    assert coor.beta[coor.len - 1] == pytest.approx(7.0)
+
+
+def test_field_arrays_keep_their_type():
+    coor = Coor(PDB_1Y0M)
+    resid = np.asarray(coor.resid)
+    assert np.issubdtype(resid.dtype, np.integer)
+    names = np.asarray(coor.name)
+    assert names.shape == (coor.len,)
+    assert names[1] == "CA"
+    assert np.asarray(coor.x, dtype=np.float32).dtype == np.float32

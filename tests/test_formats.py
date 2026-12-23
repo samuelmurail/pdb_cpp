@@ -11,7 +11,7 @@ import pytest
 import numpy as np
 
 from pdb_cpp import Coor
-from .datafiles import PDB_1Y0M, MMCIF_1Y0M, PQR_1Y0M, GRO_1Y0M, GRO_2RRI
+from .datafiles import PDB_1Y0M, MMCIF_1Y0M, PQR_1Y0M, GRO_1Y0M, GRO_2RRI, PDB_1JD4
 
 
 # ---------------------------------------------------------------------------
@@ -251,3 +251,241 @@ def test_read_format_unknown_returns_false(tmp_path):
     coor = Coor()
     result = coor.read(PDB_1Y0M, format="xyz")
     assert result is False
+
+
+def _backbone_pdb(residues):
+    """Build PDB text for (chain, resid, insertion code) backbone residues."""
+    lines, serial = [], 1
+    for chain, resid, icode in residues:
+        for k, atom in enumerate(["N", "CA", "C", "O"]):
+            lines.append(
+                "ATOM  %5d  %-3s ALA %s%4d%s   %8.3f%8.3f%8.3f  1.00  0.00           %s\n"
+                % (serial, atom, chain, resid, icode, resid + 0.5 * k, ord(chain), 0.0, atom[0])
+            )
+            serial += 1
+    return "".join(lines) + "END\n"
+
+
+def test_residue_boundaries_on_chain_change_and_insertion_code(tmp_path):
+    """Chains reusing a residue number and insertion codes are new residues."""
+    from pdb_cpp import core
+
+    residues = [("A", 1, " "), ("A", 2, " "), ("B", 2, " "), ("B", 3, " ")]
+    path = tmp_path / "chains.pdb"
+    path.write_text(_backbone_pdb(residues))
+    for suffix in (".pdb", ".pqr", ".cif"):
+        target = path if suffix == ".pdb" else tmp_path / f"chains{suffix}"
+        if suffix != ".pdb":
+            core.Coor(str(path)).write(str(target))
+        coor = core.Coor(str(target))
+        assert len(set(coor.get_uniqresid())) == 4, suffix
+        assert coor.remove_incomplete_backbone_residues().size() == 16, suffix
+
+    residues = [("A", 51, " "), ("A", 52, " "), ("A", 52, "A"), ("A", 53, " ")]
+    path = tmp_path / "icode.pdb"
+    path.write_text(_backbone_pdb(residues))
+    cif = tmp_path / "icode.cif"
+    core.Coor(str(path)).write(str(cif))
+    for target in (path, cif):
+        coor = core.Coor(str(target))
+        assert len(set(coor.get_uniqresid())) == 4, target
+        assert coor.remove_incomplete_backbone_residues().size() == 16, target
+
+
+def test_mmcif_without_label_asym_id_uses_auth_chain(tmp_path):
+    from pdb_cpp import core
+    from .datafiles import PDB_1A2K
+
+    reference = core.Coor(PDB_1A2K)
+    cif = tmp_path / "full.cif"
+    reference.write(str(cif))
+    lines = cif.read_text().split("\n")
+    headers = [i for i, line in enumerate(lines) if line.startswith("_atom_site.")]
+    column = [lines[i].strip() for i in headers].index("_atom_site.label_asym_id")
+    out = []
+    for i, line in enumerate(lines):
+        if i == headers[column]:
+            continue
+        if line.startswith(("ATOM", "HETATM")):
+            tokens = line.split()
+            del tokens[column]
+            line = " ".join(tokens)
+        out.append(line)
+    stripped = tmp_path / "no_label.cif"
+    stripped.write_text("\n".join(out))
+
+    coor = core.Coor(str(stripped))
+    assert coor.size() == reference.size()
+    assert sorted(set(coor.get_chain_str())) == sorted(set(reference.get_chain_str()))
+
+
+def _cryst1(path):
+    return [line[:70].rstrip() for line in open(path) if line.startswith("CRYST1")]
+
+
+def test_cryst1_round_trip_keeps_space_group_and_z(tmp_path):
+    from .datafiles import PDB_3EAM
+
+    for source in (PDB_3EAM, PDB_1Y0M):
+        out = tmp_path / "out.pdb"
+        Coor(source).write(str(out))
+        assert _cryst1(out) == _cryst1(source)
+
+    cell = Coor(PDB_3EAM).crystal_pack
+    assert cell.space_group == "C 1 2 1"
+    assert cell.z == 20
+    assert (cell.a, cell.beta) == pytest.approx((183.32, 102.94))
+
+
+def test_mmcif_cell_to_pdb_keeps_z_and_space_group(tmp_path):
+    out = tmp_path / "from_cif.pdb"
+    Coor(MMCIF_1Y0M).write(str(out))
+    assert _cryst1(out) == _cryst1(PDB_1Y0M)
+
+
+def test_structure_without_cell_writes_no_nan(tmp_path):
+    coor = Coor()
+    coor.add_Model(Coor(PDB_1Y0M).get_Models(0))
+    assert not coor.crystal_pack.has_cell()
+    pdb = tmp_path / "nocell.pdb"
+    gro = tmp_path / "nocell.gro"
+    coor.write(str(pdb))
+    coor.write(str(gro))
+    assert "nan" not in pdb.read_text().lower()
+    assert _cryst1(pdb) == []
+    assert gro.read_text().splitlines()[-1].split() == ["0.00000"] * 3
+
+
+def test_gro_round_trip_keeps_triclinic_cell(tmp_path):
+    gro = tmp_path / "box.gro"
+    Coor(PDB_1Y0M).write(str(gro))
+    assert len(gro.read_text().splitlines()[-1].split()) == 9
+    cell = Coor(str(gro)).crystal_pack
+    ref = Coor(PDB_1Y0M).crystal_pack
+    got = (cell.a, cell.b, cell.c, cell.alpha, cell.beta, cell.gamma)
+    expected = (ref.a, ref.b, ref.c, ref.alpha, ref.beta, ref.gamma)
+    assert got == pytest.approx(expected, abs=2e-3)
+
+
+def test_mmcif_missing_cell_value_does_not_abort_read(tmp_path):
+    text = open(MMCIF_1Y0M).read().replace(
+        "_cell.length_a           28.748", "_cell.length_a           ?"
+    )
+    path = tmp_path / "missing_cell.cif"
+    path.write_text(text)
+    coor = Coor(str(path))
+    assert coor.len == Coor(MMCIF_1Y0M).len
+    assert not coor.crystal_pack.has_cell()
+
+
+@pytest.mark.parametrize("suffix", [".pdb", ".pqr"])
+def test_four_character_resname_round_trip(tmp_path, suffix):
+    from pdb_cpp import core
+
+    src = tmp_path / "water.pdb"
+    src.write_text(
+        "ATOM      1  OH2 TIP3W   1       1.000   2.000   3.000  1.00  0.00           O\n"
+        "ATOM      2  N   ALA A   2       4.000   5.000   6.000  1.00  0.00           N\n"
+        "END\n"
+    )
+    coor = core.Coor(str(src))
+    assert coor.get_resname()[0][:4] == list("TIP3")
+    assert coor.get_chain_str() == ["W", "A"]
+
+    out = tmp_path / f"water{suffix}"
+    coor.write(str(out))
+    atom_lines = [l for l in out.read_text().splitlines() if l.startswith("ATOM")]
+    assert atom_lines[0][17:22] == "TIP3W"
+    assert atom_lines[1][17:22] == "ALA A"
+
+    back = core.Coor(str(out))
+    assert ["".join(r).rstrip("\x00") for r in back.get_resname()] == ["TIP3", "ALA"]
+    assert back.get_chain_str() == ["W", "A"]
+    assert list(back.get_resid()) == [1, 2]
+    assert list(back.get_x()) == pytest.approx([1.0, 4.0])
+
+
+@pytest.mark.parametrize("chain", ["", "AB"])
+def test_mmcif_bonds_survive_round_trip(tmp_path, chain):
+    from pdb_cpp import core
+
+    src = tmp_path / "lig.pdb"
+    src.write_text(
+        "HETATM    1  C1  LIG     1       0.000   0.000   0.000  1.00  0.00           C\n"
+        "HETATM    2  C2  LIG     1       1.500   0.000   0.000  1.00  0.00           C\n"
+        "HETATM    3  O1  LIG     1       2.500   0.000   0.000  1.00  0.00           O\n"
+        "CONECT    1    2\nCONECT    2    1    3\nCONECT    3    2\nEND\n"
+    )
+    coor = core.Coor(str(src))
+    for i in range(3):
+        coor.set_chain(i, chain)
+    expected = {k: sorted(v) for k, v in coor.conect.items()}
+    assert expected
+
+    cif = tmp_path / "lig.cif"
+    coor.write(str(cif))
+    back = core.Coor(str(cif))
+    assert {k: sorted(v) for k, v in back.conect.items()} == expected
+    assert back.get_chain_str() == [chain] * 3
+
+
+def test_constructor_raises_on_missing_file(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        Coor(str(tmp_path / "does_not_exist.pdb"))
+
+
+def test_constructor_raises_on_unreadable_file(tmp_path):
+    path = tmp_path / "structure.xyz"
+    path.write_text("not a structure\n")
+    with pytest.raises(ValueError):
+        Coor(str(path))
+    with pytest.raises(ValueError):
+        Coor(PDB_1Y0M, format="xyz")
+
+
+def test_uppercase_extensions(tmp_path):
+    import shutil
+
+    upper = tmp_path / "STRUCTURE.PDB"
+    shutil.copy(PDB_1Y0M, upper)
+    coor = Coor(str(upper))
+    assert coor.len == 648
+    assert Coor(str(upper), format="PDB").len == 648
+
+    out = tmp_path / "OUT.CIF"
+    assert coor.write(str(out))
+    assert Coor(str(out)).len == 648
+
+
+def _atom_lines(path):
+    return [line for line in open(path) if line.startswith(("ATOM", "HETATM"))]
+
+
+def test_pdb_element_and_atom_name_columns(tmp_path):
+    """Elements are right-justified in columns 77-78; atom names of
+    two-letter elements start in column 13."""
+    out = tmp_path / "1jd4.pdb"
+    assert Coor(PDB_1JD4).write(str(out))
+    with open(PDB_1JD4) as handle:
+        original = [line for line in handle if line.startswith(("ATOM", "HETATM"))]
+    written = _atom_lines(out)
+    assert len(written) == len(original)
+    for orig, new in zip(original, written):
+        # Atom name (13-16) and element (77-78) columns match the input file.
+        assert new[12:16] == orig[12:16]
+        assert new[76:78] == orig[76:78]
+    zinc = [line for line in written if line[17:20].strip() == "ZN"]
+    assert zinc and all(line[12:16] == "ZN  " for line in zinc)
+
+
+@pytest.mark.parametrize(
+    "field, index, value",
+    [("x", 0, 12345.678), ("z", 0, -1000.5), ("beta", 1, 1234.5), ("resid", 0, -1000)],
+)
+def test_pdb_write_rejects_values_that_overflow_columns(tmp_path, field, index, value):
+    coor = Coor(PDB_1Y0M)
+    getattr(coor, field)[index] = value
+    with pytest.raises(RuntimeError, match="mmCIF"):
+        coor.write(str(tmp_path / "overflow.pdb"))
+    # mmCIF has no fixed columns, so the same structure can still be saved.
+    assert coor.write(str(tmp_path / "overflow.cif"))

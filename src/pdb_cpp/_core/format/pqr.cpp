@@ -97,6 +97,7 @@ Coor PQR_parse(const string& filename) {
     string line;
     int uniq_resid = -1;
     int old_resid  = -99999999;
+    char old_chain = '\0';
 
     while (getline(file, line)) {
         if (line.compare(0, 6, "ATOM  ") == 0 || line.compare(0, 6, "HETATM") == 0) {
@@ -118,8 +119,8 @@ Coor PQR_parse(const string& filename) {
             // No altloc in PQR
             array<char, 2> alterloc = {' ', '\0'};
 
-            // Residue name occupies columns 16-20 (4 chars, trimmed to 3-4)
-            const string resname_field = pqr_safe_field(line, 16, 4);
+            // Residue name: columns 18-21 (3 or 4 characters), as in PDB.
+            const string resname_field = pqr_safe_field(line, 17, 4);
             string resname_trimmed = pqr_trim(resname_field);
             // Take up to 4 characters
             array<char, 5> resname_array{};
@@ -132,9 +133,10 @@ Coor PQR_parse(const string& filename) {
             array<char, 2> chain_array = {pqr_safe_char(line, 21), '\0'};
             int res_id = hy36decode(4, pqr_safe_field(line, 22, 4));
 
-            if (res_id != old_resid) {
+            if (res_id != old_resid || chain_array[0] != old_chain) {
                 ++uniq_resid;
                 old_resid = res_id;
+                old_chain = chain_array[0];
             }
 
             array<char, 2> insertres = {' ', '\0'};
@@ -178,6 +180,7 @@ Coor PQR_parse(const string& filename) {
             model.clear();
             uniq_resid = -1;
             old_resid  = -99999999;
+            old_chain = '\0';
         } else if (line.compare(0, 6, "CRYST1") == 0) {
             coor.crystal_pack.set_CRYST1_pdb(line);
         }
@@ -225,7 +228,7 @@ static string get_pqr_string(const Coor& coor) {
             oss << field
                 << serial << " "
                 << atom_name << " "
-                << setw(3) << model.get_resname()[i].data() << " "
+                << format_resname(model.get_resname()[i].data())
                 << setw(1) << (chain_id.empty() ? " " : chain_id)
                 << resid << "    "
                 << setw(8) << fixed << setprecision(3) << model.get_x()[i]

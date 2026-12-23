@@ -7,36 +7,34 @@
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.22710672.svg)](https://doi.org/10.5281/zenodo.22710672)
 [![Bioinformatics](https://img.shields.io/badge/Bioinformatics-10.1093/bioinformatics/btag872-blue)](https://doi.org/10.1093/bioinformatics/btag872)
 
-
-
 # pdb_cpp
 
-`pdb_cpp` is a structural bioinformatics toolkit with a C++ core and Python API for fast PDB/mmCIF parsing, atom selection, sequence/structure alignment, TM-score, and DockQ evaluation.
+<img src="https://raw.githubusercontent.com/samuelmurail/pdb_cpp/main/docs/source/logo.png" alt="pdb_cpp logo" width="300"/>
 
-<img src="https://raw.githubusercontent.com/samuelmurail/pdb_cpp/master/docs/source/logo.png" alt="pdb_cpp logo" width="300" style="display: block; margin: auto;"/>
+`pdb_cpp` is a structural bioinformatics toolkit with a C++ core and a Python
+API for fast PDB/mmCIF parsing, atom selection, sequence/structure alignment,
+TM-score, interface analysis, and DockQ evaluation.
 
-## What is included
+## Features
 
-- Read/write `.pdb`, `.cif`, `.pqr`, and `.gro` files
-- Atom/residue/chain selections (including geometric `within` queries)
+- Read and write `.pdb`, `.cif`, `.pqr`, and `.gro` files
+- Atom, residue, and chain selections, including geometric `within` queries
 - Sequence extraction and pairwise sequence alignment
 - Sequence-based structural superposition and chain-permutation alignment
-- TM-align/TM-score through the bundled USalign/TM-align core
+- TM-align / TM-score through the bundled USalign core
 - DockQ metrics (`DockQ`, `Fnat`, `Fnonnat`, `LRMS`, `iRMS`, `rRMS`)
 - Hydrogen bond detection (Baker & Hubbard geometric method, no explicit H required)
-- Solvent-accessible surface area (Shrake-Rupley) on `Model`, plus buried protein-protein surface and shape-complementarity helpers
+- Solvent-accessible surface area (Shrake-Rupley), buried surface area, and shape complementarity
 - Secondary structure assignment
-- Core geometric helpers (e.g., distance matrix)
+- Geometric helpers such as distance matrices
 
 ## Installation
-
-### From PyPI
 
 ```bash
 python -m pip install pdb-cpp
 ```
 
-### From source
+From source:
 
 ```bash
 git clone https://github.com/samuelmurail/pdb_cpp
@@ -44,73 +42,74 @@ cd pdb_cpp
 python -m pip install -e .
 ```
 
-For development:
-
-```bash
-python -m pip install -r requirements.txt
-pytest
-```
+See the [installation guide](https://pdb-cpp.readthedocs.io/en/latest/installation.html) for build notes.
 
 ## Quick start
 
 ```python
 from pdb_cpp import Coor
 
-# Load from local file
+# Load a local file (format detected from the extension)
 coor = Coor("tests/input/1y0m.cif")
 
-# Or fetch by PDB ID (mmCIF is downloaded and cached)
-coor_pdb = Coor(pdb_id="1y0m")
+# Or fetch from the PDB (downloaded as mmCIF and cached)
+coor = Coor(pdb_id="1y0m")
 
-# Or use the RCSB helper for explicit structure choices
-from pdb_cpp import rcsb
+print(coor.model_num)      # number of models
+print(coor.get_aa_seq())   # {chain: sequence}
 
-bio_assembly = rcsb.load("5a9z", structure="biological_assembly", assembly_id=1)
-asym_unit = rcsb.load("5a9z", structure="asymmetric_unit")
-
-print(coor.model_num)        # number of models
-print(coor.get_aa_seq())     # chain -> sequence
-
-# Write selection/structure back to disk
-coor.write("out_structure.pdb")
+# Select atoms and write them out
+chain_a = coor.select_atoms("chain A")
+chain_a.write("chain_A.pdb")
 ```
 
-## Documentation map
+Biological assemblies are available through the RCSB helper:
 
-For complete usage documentation, use the project docs site and source pages:
+```python
+from pdb_cpp import rcsb
 
-- Basic tutorial: `docs/source/basic_example.md`
-- Full feature guide: `docs/source/functionality.md`
-- Copy-paste recipes: `docs/source/quick_recipes.md`
-- Installation and build notes: `docs/source/installation.md`
-- API reference entry: `docs/source/pdb_cpp.rst`
-
-Online docs: https://[pdb-cpp.readthedocs.io](https://pdb-cpp.readthedocs.io)/
+assembly = rcsb.load("5a9z", structure="biological_assembly", assembly_id=1)
+```
 
 ## Documentation
 
-- API and examples: https://[pdb-cpp.readthedocs.io](https://pdb-cpp.readthedocs.io)/
-- Docs sources: `docs/source/`
+Full documentation: **https://pdb-cpp.readthedocs.io**
 
-## Notes for contributors (C++ core)
+- [Quickstart](https://pdb-cpp.readthedocs.io/en/latest/quickstart.html)
+- [Cheat sheet](https://pdb-cpp.readthedocs.io/en/latest/cheat_sheet.html)
+- [User guide](https://pdb-cpp.readthedocs.io/en/latest/guide/io.html), one page per topic
+- [Cookbook](https://pdb-cpp.readthedocs.io/en/latest/cookbook/model_vs_experimental.html), end-to-end workflows
+- [API reference](https://pdb-cpp.readthedocs.io/en/latest/api.html)
 
-When adding C++ features:
+## Contributing
 
-1. Add implementation files in `src/pdb_cpp/_core/`
-2. Register sources in `setup.py`
-3. Expose bindings in `src/pdb_cpp/_core/pybind.cpp`
-4. Reinstall extension (`pip install -e . --no-build-isolation`) and run tests
+Set up a development environment and run the tests:
 
+```bash
+python -m pip install -r requirements.txt
+python -m pip install -e . --no-build-isolation
+pytest
+```
 
-## Citing this work
+To add a C++ feature:
 
-If you use the code of this package, please cite:
+1. Add the implementation in `src/pdb_cpp/_core/`
+2. Register the new sources in `setup.py`
+3. Expose the bindings in `src/pdb_cpp/_core/pybind.cpp`
+4. Reinstall the extension and run the tests
 
-- Murail S. pdb_cpp: a C ++ library with Python bindings for fast parsing, interface analysis and docking evaluation of macromolecular complexes. <br>
-  Bioinformatics (20246) doi: [10.1093/bioinformatics/btag872](https://doi.org/10.1093/bioinformatics/btag872)
+More details in the [contributing guide](https://pdb-cpp.readthedocs.io/en/latest/contributing.html).
+
+## Citing
+
+If you use `pdb_cpp`, please cite:
+
+> Murail S. pdb_cpp: a C++ library with Python bindings for fast parsing,
+> interface analysis and docking evaluation of macromolecular complexes.
+> *Bioinformatics* (2026). doi: [10.1093/bioinformatics/btag872](https://doi.org/10.1093/bioinformatics/btag872)
 
 ```bibtex
-@article{murail_pdb_cpp_2024,
+@article{murail_pdb_cpp_2026,
     author = {Murail, Samuel},
     title = {pdb\_cpp: a C++ library with Python bindings for fast parsing, interface analysis and docking evaluation of macromolecular complexes},
     journal = {Bioinformatics},
@@ -124,3 +123,7 @@ If you use the code of this package, please cite:
     url = {https://doi.org/10.1093/bioinformatics/btag872},
 }
 ```
+
+## License
+
+GPL v2. See [LICENSE](LICENSE).

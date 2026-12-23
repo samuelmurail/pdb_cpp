@@ -76,17 +76,19 @@ def test_seq_align(capsys):
     )
 
     align_seq_1, align_seq_2, score = alignment.align_seq(seq_1, seq_2)
-    assert score == 363
+    # Optimal affine-gap score (gap open -11, extend -1, free end gaps),
+    # checked against an independent reference implementation.
+    assert score == 218
     alignment.print_align_seq(align_seq_1, align_seq_2, line_len=80)
     # captured = caplog.records
     captured = capsys.readouterr().out.split("\n")[:-1]
 
     print("captured", captured)
 
-    assert captured[-4] == "Identity seq1: 28.71%"
-    assert captured[-3] == "Identity seq2: 26.61%"
-    assert captured[-2] == "Similarity seq1: 63.41%"
-    assert captured[-1] == "Similarity seq2: 58.77%"
+    assert captured[-4] == "Identity seq1: 24.61%"
+    assert captured[-3] == "Identity seq2: 22.81%"
+    assert captured[-2] == "Similarity seq1: 59.94%"
+    assert captured[-1] == "Similarity seq2: 55.56%"
 
     seq_1 = "AQDMVSPPPPIADEPLTVNTGIYLIECYSLDDKAETFKVNAFLSLSWKDRRLAFDPV"
     seq_2 = "AQDMVSPPPPIADEPLTVN"
@@ -144,7 +146,7 @@ def test_seq_align(capsys):
     seq_2 = "AQDMVSPPPPIADEPLTVNTGIYLIECYSLDDKAETFKVNAFLSLSWKDRRLAFDPV"
 
     align_seq_1, align_seq_2, score = alignment.align_seq(seq_1, seq_2)
-    assert score == 125
+    assert score == 115
     alignment.print_align_seq(align_seq_1, align_seq_2, line_len=80)
     captured = capsys.readouterr().out.split("\n")[:-1]
 
@@ -222,30 +224,30 @@ def test_align_seq_based():
     print(rmsds)
 
     expected_rmsds = [
-        5.1201007697145995,
-        4.325464568500979,
-        3.814838140492011,
-        3.7162291711703648,
-        3.885813512555148,
-        5.148095052210754,
-        5.296391465950272,
-        4.135615244634669,
-        3.8189144358192806,
-        4.597449831608669,
-        5.271310413581032,
-        5.517576912040033,
-        4.6082437633178115,
-        4.2097575131149885,
-        4.996842582024358,
-        5.006402154252272,
-        5.256112097498127,
-        3.7419617535551613,
-        4.184792438296149,
-        4.178818177627158,
+        3.730306625366211,
+        2.632805347442627,
+        2.3918142318725586,
+        2.3678622245788574,
+        2.3711602687835693,
+        3.579862594604492,
+        4.118250846862793,
+        2.615689992904663,
+        2.676740884780884,
+        3.395883083343506,
+        4.015347957611084,
+        4.086382865905762,
+        3.015001058578491,
+        3.0728092193603516,
+        4.045001029968262,
+        3.7603445053100586,
+        3.944469451904297,
+        2.4214069843292236,
+        2.8174052238464355,
+        2.896934747695923,
     ]
 
     for expected_rmsd, rmsd in zip(expected_rmsds, rmsds):
-        assert expected_rmsd == pytest.approx(rmsd, 0.0001)
+        assert rmsd == pytest.approx(expected_rmsd, 0.0001)
 
 
 def test_multi_chain_permutation():
@@ -294,7 +296,7 @@ def test_self_align_seq_based():
     ]
 
     for expected_rmsd, rmsd in zip(expected_rmsds, rmsds):
-        assert expected_rmsd == pytest.approx(rmsd, 0.0001)
+        assert rmsd == pytest.approx(expected_rmsd, 0.0001)
 
     rmsds, _, _ = core.align_seq_based(
         coor_1, coor_1, chain_1=["A"], chain_2=["A"], frame_ref=10
@@ -326,4 +328,93 @@ def test_self_align_seq_based():
     ]
 
     for expected_rmsd, rmsd in zip(expected_rmsds, rmsds):
-        assert expected_rmsd == pytest.approx(rmsd, 0.0001)
+        assert rmsd == pytest.approx(expected_rmsd, 0.0001)
+
+
+def _reference_alignment_score(seq_1, seq_2, open_gap=-11, extend_gap=-1):
+    """Plain Gotoh reference: affine gaps, free leading/trailing gaps."""
+    from pdb_cpp.data.blosum import load_blosum
+
+    blosum = load_blosum()
+
+    def score(a, b):
+        a, b = a.upper(), b.upper()
+        a = a if (a, a) in blosum else "X"
+        b = b if (b, b) in blosum else "X"
+        return blosum[a, b] if (a, b) in blosum else blosum[b, a]
+
+    neg = float("-inf")
+    n, m = len(seq_1), len(seq_2)
+    M = [[0.0] * (m + 1) for _ in range(n + 1)]
+    X = [[neg] * (m + 1) for _ in range(n + 1)]
+    Y = [[neg] * (m + 1) for _ in range(n + 1)]
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            M[i][j] = max(M[i - 1][j - 1], X[i - 1][j - 1], Y[i - 1][j - 1]) + score(
+                seq_1[i - 1], seq_2[j - 1]
+            )
+            X[i][j] = max(M[i - 1][j] + open_gap, X[i - 1][j] + extend_gap, Y[i - 1][j] + open_gap)
+            Y[i][j] = max(M[i][j - 1] + open_gap, Y[i][j - 1] + extend_gap, X[i][j - 1] + open_gap)
+    best = lambda i, j: max(M[i][j], X[i][j], Y[i][j])
+    ends = [best(n, j) for j in range(m + 1)] + [best(i, m) for i in range(n + 1)]
+    return max(ends)
+
+
+def _rescore(align_1, align_2, open_gap=-11, extend_gap=-1):
+    """Score an alignment, ignoring leading/trailing overhangs."""
+    from pdb_cpp.data.blosum import load_blosum
+
+    blosum = load_blosum()
+    pairs = [k for k in range(len(align_1)) if "-" not in (align_1[k], align_2[k])]
+    total, previous = 0, None
+    for k in range(pairs[0], pairs[-1] + 1):
+        a, b = align_1[k].upper(), align_2[k].upper()
+        if a != "-" and b != "-":
+            a = a if (a, a) in blosum else "X"
+            b = b if (b, b) in blosum else "X"
+            total += blosum[a, b] if (a, b) in blosum else blosum[b, a]
+            previous = None
+        else:
+            kind = "x" if b == "-" else "y"
+            total += extend_gap if previous == kind else open_gap
+            previous = kind
+    return total
+
+
+@pytest.mark.parametrize(
+    "seq_1, seq_2",
+    [
+        ("ACDEFGHIKLMNPQRSTVWY", "ACDEFGHIKSTVWY"),
+        ("AQDMVSPPPPIADEPLTVNSLSWKDRRL", "AQDMVSPPPPIADEPLTVNTGIYLIECYSLDDKAETFKVNAFLSLSWKDRRLAFDPV"),
+        ("AXAUAB", "AXAUAZ"),
+        ("TkNDTnp", "TKNDTNP"),
+        ("MKTAYIAKQRQISFVKSHFSRQ", "MKTAYIAKQRQISFVKSHFSRQ"),
+        ("GGGGWWWWGGGG", "WWWW"),
+    ],
+)
+def test_sequence_align_is_optimal_and_consistent(seq_1, seq_2):
+    """Reported score must be optimal and match the returned alignment."""
+    align_1, align_2, score = alignment.align_seq(seq_1, seq_2)
+    assert align_1.replace("-", "") == seq_1
+    assert align_2.replace("-", "") == seq_2
+    assert len(align_1) == len(align_2)
+    assert score == _reference_alignment_score(seq_1, seq_2)
+    assert _rescore(align_1, align_2) == score
+    # Must be deterministic.
+    assert alignment.align_seq(seq_1, seq_2) == (align_1, align_2, score)
+
+
+def test_sequence_align_errors_raise_instead_of_exiting(tmp_path):
+    with pytest.raises(ValueError):
+        alignment.align_seq("AC1D", "ACD")
+    with pytest.raises(ValueError):
+        alignment.align_seq("AC-D", "ACD")
+    with pytest.raises(RuntimeError):
+        alignment.align_seq("ACD", "ACD", matrix_file=str(tmp_path / "missing.txt"))
+
+
+def test_print_align_seq_handles_unknown_residues(capsys):
+    alignment.print_align_seq("AUk-", "AUK-")
+    alignment.print_align_seq("---", "---")
+    out = capsys.readouterr().out
+    assert "Identity seq1" in out

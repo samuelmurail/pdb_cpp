@@ -9,7 +9,6 @@
 #include <string>
 
 // Constants
-#define MATRIX_SIZE 20
 #define TRUE 1
 #define FALSE 0
 
@@ -29,12 +28,6 @@ typedef struct {
 
 // Function declarations
 
-/**
- * Convert amino acid sequence to numerical representation
- * @param seq Input amino acid sequence as string
- * @return Pointer to array of integers representing amino acids
- */
-int* seq_to_num(const char *seq);
 
 /**
  * Print alignment in formatted output
@@ -42,23 +35,7 @@ int* seq_to_num(const char *seq);
  */
 void print_alignment(Alignment *alignment);
 
-/**
- * Read substitution matrix from file
- * @param matrix_file Path to matrix file
- * @param matrix 2D array to store the substitution matrix
- */
-void read_matrix(const char *matrix_file, short int matrix[MATRIX_SIZE][MATRIX_SIZE]);
 
-/**
- * Create test alignment (simple copy of sequences)
- * @param seq1 First sequence
- * @param seq2 Second sequence
- * @param matrix_file Path to substitution matrix file
- * @param GAP_COST Gap opening cost
- * @param GAP_EXT Gap extension cost
- * @return Pointer to new Alignment structure
- */
-Alignment *align_test(const char *seq1, const char *seq2, const char *matrix_file, int GAP_COST, int GAP_EXT);
 
 /**
  * Perform sequence alignment using dynamic programming
@@ -89,11 +66,6 @@ Alignment_cpp *sequence_align_nucleic(
     double gap_extend = -0.5
 );
 
-/**
- * Validate sequence contains only valid amino acid characters
- * @param seq Sequence to check
- */
-void check_seq(const char *seq);
 
 /**
  * Free memory allocated for Alignment structure

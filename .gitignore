@@ -207,3 +207,9 @@ dmypy.json
 # Test files
 tmp*
 
+
+# Structure files written to the repo root by doc examples / ad-hoc runs
+/*.pdb
+/*.cif
+/*.pqr
+/*.gro

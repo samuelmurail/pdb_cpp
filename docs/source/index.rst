@@ -1,8 +1,3 @@
-.. pdb_cpp documentation master file, created by
-   sphinx-quickstart on Thu Jan 12 11:14:44 2023.
-   You can adapt this file completely to your liking, but it should at least
-   contain the root `toctree` directive.
-
 Welcome to pdb_cpp's documentation!
 ===================================
 
@@ -15,39 +10,60 @@ Welcome to pdb_cpp's documentation!
 
 ``pdb_cpp`` is a structural bioinformatics toolkit with a C++ core and Python
 API for fast PDB/mmCIF parsing, atom selection, sequence/structure alignment,
-TM-score, and DockQ evaluation.
+TM-score, interface analysis, and DockQ evaluation.
+
+If you use ``pdb_cpp``, please cite the
+`Bioinformatics paper <https://doi.org/10.1093/bioinformatics/btag872>`_
+(see :doc:`citing`).
 
 .. toctree::
-   :maxdepth: 2
-   :caption: Getting Started
+   :maxdepth: 1
+   :caption: Getting started
 
    installation
-   basic_example
+   quickstart
+   cheat_sheet
 
 .. toctree::
    :maxdepth: 2
-   :caption: User Guide
+   :caption: User guide
 
-   functionality
+   guide/io
+   guide/coor_model
+   guide/selection
+   guide/sequence
+   guide/superposition
+   guide/structure_analysis
+   guide/interfaces
+   guide/dockq
 
 .. toctree::
-   :maxdepth: 2
-   :caption: Recipes
+   :maxdepth: 1
+   :caption: Cookbook
 
-   quick_recipes
+   cookbook/model_vs_experimental
+   cookbook/characterize_interface
+   cookbook/multi_model_analysis
+   cookbook/file_preparation
 
 .. toctree::
-   :maxdepth: 2
+   :maxdepth: 1
+   :caption: How to cite
+
+   citing
+
+.. toctree::
+   :maxdepth: 1
    :caption: Development
 
    contributing
-   Github Repository <https://github.com/samuelmurail/pdb_cpp>
+   GitHub repository <https://github.com/samuelmurail/pdb_cpp>
 
 .. toctree::
    :maxdepth: 2
-   :caption: API Reference
+   :caption: API reference
 
-   pdb_cpp
+   api
 
 Indices and tables
 ==================

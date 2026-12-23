@@ -3,6 +3,8 @@
 
 import os
 
+import pytest
+
 from pdb_cpp import Coor, rcsb
 import pdb_cpp._pyprops as _pyprops
 
@@ -58,7 +60,7 @@ def test_download_structure_uses_cache(monkeypatch, tmp_path):
     calls = []
     payload = b"data_test\n#\n"
 
-    def fake_urlopen(url):
+    def fake_urlopen(url, timeout=None):
         calls.append(url)
         return _DummyResponse(payload)
 
@@ -76,7 +78,7 @@ def test_load_structure_returns_coor(monkeypatch, tmp_path):
     with open(MMCIF_1Y0M, "rb") as handle:
         payload = handle.read()
 
-    def fake_urlopen(url):
+    def fake_urlopen(url, timeout=None):
         return _DummyResponse(payload)
 
     monkeypatch.setattr(rcsb.urllib.request, "urlopen", fake_urlopen)
@@ -126,3 +128,46 @@ def test_coor_init_accepts_rcsb_options(monkeypatch, tmp_path):
         "cache_dir": str(tmp_path),
         "force_download": True,
     }
+
+@pytest.mark.parametrize("bad_id", ["../x", "1abc/../../etc", "1a b", "1abc?x=1", ""])
+def test_invalid_pdb_id_rejected(bad_id, tmp_path):
+    with pytest.raises(ValueError):
+        rcsb.download_structure(bad_id, cache_dir=tmp_path)
+
+
+def test_download_uses_timeout_and_leaves_no_partial_file(monkeypatch, tmp_path):
+    seen = {}
+
+    class _FailingResponse(_DummyResponse):
+        def read(self):
+            raise TimeoutError("read timed out")
+
+    def fake_urlopen(url, timeout=None):
+        seen["timeout"] = timeout
+        return _FailingResponse(b"")
+
+    monkeypatch.setattr(rcsb.urllib.request, "urlopen", fake_urlopen)
+
+    with pytest.raises(ValueError):
+        rcsb.download_structure("1abc", cache_dir=tmp_path)
+
+    assert seen["timeout"] is not None and seen["timeout"] > 0
+    assert os.listdir(tmp_path) == []
+
+
+def test_interrupted_cache_write_leaves_no_file(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        rcsb.urllib.request,
+        "urlopen",
+        lambda url, timeout=None: _DummyResponse(b"data_test\n#\n"),
+    )
+
+    def failing_replace(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(rcsb.os, "replace", failing_replace)
+    with pytest.raises(OSError):
+        rcsb.download_structure("1abc", cache_dir=tmp_path)
+    # Neither a truncated cache entry nor a leftover temporary file, so the
+    # next call downloads again instead of reading a broken file.
+    assert os.listdir(tmp_path) == []

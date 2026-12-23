@@ -8,89 +8,10 @@
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
+#include <cctype>
+#include <cstring>
 
 
-
-int* seq_to_num (const char *seq)
-{
-    int seq_len = strlen(seq);
-    // int *seq_num = malloc(seq_len * sizeof(int));
-    int *seq_num = new int[seq_len];
-    if (!seq_num) {
-        throw std::runtime_error("Failed to allocate memory for sequence numbers");
-    }
-    for (int i = 0; i < seq_len; i++)
-    {
-        switch (seq[i])
-        {
-            case 'A':
-                seq_num[i] = 0;
-                break;
-            case 'R':
-                seq_num[i] = 1;
-                break;
-            case 'N':
-                seq_num[i] = 2;
-                break;
-            case 'D':
-                seq_num[i] = 3;
-                break;
-            case 'C':
-                seq_num[i] = 4;
-                break;
-            case 'Q':
-                seq_num[i] = 5;
-                break;
-            case 'E':
-                seq_num[i] = 6;
-                break;
-            case 'G':
-                seq_num[i] = 7;
-                break;
-            case 'H':
-                seq_num[i] = 8;
-                break;
-            case 'I':
-                seq_num[i] = 9;
-                break;
-            case 'L':
-                seq_num[i] = 10;
-                break;
-            case 'K':
-                seq_num[i] = 11;
-                break;
-            case 'M':
-                seq_num[i] = 12;
-                break;
-            case 'F':
-                seq_num[i] = 13;
-                break;
-            case 'P':
-                seq_num[i] = 14;
-                break;
-            case 'S':
-                seq_num[i] = 15;
-                break;
-            case 'T':
-                seq_num[i] = 16;
-                break;
-            case 'W':
-                seq_num[i] = 17;
-                break;
-            case 'Y':
-                seq_num[i] = 18;
-                break;
-            case 'V':
-                seq_num[i] = 19;
-                break;
-            default:
-                seq_num[i] = -1;
-                break;
-        }
-    }
-
-    return seq_num;
-}
 
 void print_alignment(Alignment *alignment)
 {
@@ -126,258 +47,215 @@ void print_alignment(Alignment *alignment)
     return ;
 }
 
-void read_matrix(const char *matrix_file, short int matrix[MATRIX_SIZE][MATRIX_SIZE])
-{
+namespace {
+
+// Substitution scores indexed by letter: 'A'..'Z' -> 0..25 and '*' -> 26.
+constexpr int ALPHABET = 27;
+constexpr int STAR = 26;
+constexpr int NEG_INF = std::numeric_limits<int>::min() / 4;
+
+struct ScoreTable {
+    int score[ALPHABET][ALPHABET] = {};
+    bool present[ALPHABET] = {};
+};
+
+int letter_index(char c) {
+    if (c == '*') return STAR;
+    const unsigned char u = static_cast<unsigned char>(std::toupper(static_cast<unsigned char>(c)));
+    if (u >= 'A' && u <= 'Z') return u - 'A';
+    return -1;
+}
+
+// Read a substitution matrix in the NCBI/EMBOSS text layout: a header line
+// with the column letters followed by one labelled row per letter.
+ScoreTable read_score_table(const char *matrix_file) {
     std::ifstream fp(matrix_file);
-    if (!fp.is_open())
-    {
-        exit(EXIT_FAILURE);
+    if (!fp.is_open()) {
+        throw std::runtime_error(std::string("Cannot open substitution matrix file: '") + matrix_file + "'");
     }
 
+    ScoreTable table;
+    std::vector<int> columns;
+    bool filled[ALPHABET][ALPHABET] = {};
     std::string line;
-    int i = 0;
-    while (std::getline(fp, line) && i < MATRIX_SIZE)
-    {
-        if (line.empty() || line[0] == '#' || line[0] == ' ' || line[0] == '*')
-            continue;
-
+    while (std::getline(fp, line)) {
+        const size_t first = line.find_first_not_of(" \t\r");
+        if (first == std::string::npos || line[first] == '#') continue;
         std::istringstream iss(line);
-        std::string row_label;
-        iss >> row_label;
-
-        for (int j = 0; j < MATRIX_SIZE; ++j)
-        {
+        if (columns.empty()) {
+            std::string token;
+            while (iss >> token) {
+                const int idx = token.size() == 1 ? letter_index(token[0]) : -1;
+                if (idx < 0) {
+                    throw std::runtime_error("Invalid column label '" + token + "' in substitution matrix");
+                }
+                columns.push_back(idx);
+            }
+            continue;
+        }
+        std::string label;
+        iss >> label;
+        const int row = label.size() == 1 ? letter_index(label[0]) : -1;
+        if (row < 0) {
+            throw std::runtime_error("Invalid row label '" + label + "' in substitution matrix");
+        }
+        for (int column : columns) {
             int value = 0;
-            if (!(iss >> value))
-                break;
-            matrix[i][j] = static_cast<short int>(value);
-        }
-        i++;
-    }
-}
-
-// Alignment *align_test(const char *seq1, const char *seq2, const char *matrix_file, int GAP_COST, int GAP_EXT)
-// {
-//     // Alignment *alignment = malloc(sizeof(Alignment));
-//     Alignment *alignment = new Alignment;
-//     assert(alignment != NULL);
-//     //alignment->seq1 = malloc((strlen(seq1) + 1) * sizeof(char));
-//     alignment->seq1 = new char[strlen(seq1) + 1];
-//     assert(alignment->seq1 != NULL);
-//     //alignment->seq2 = malloc((strlen(seq2) + 1) * sizeof(char));
-//     alignment->seq2 = new char[strlen(seq2) + 1];
-//     assert(alignment->seq2 != NULL);
-//     strcpy(alignment->seq1, seq1);
-//     strcpy(alignment->seq2, seq2);
-//     alignment->score = 0;
-//     return alignment;
-// }
-
-void check_seq(const char *seq)
-{
-    int len = strlen(seq);
-    for (int i = 0; i < len; i++)
-    {
-        if ((seq[i] < 'A' || seq[i] > 'Z') && seq[i] != '-')
-        {
-            printf("Invalid character '%c'|%d pos=%d\n", seq[i], seq[i], i);
-            printf("Full sequence =  %s\n", seq);
-            exit(EXIT_FAILURE);
+            if (!(iss >> value)) {
+                throw std::runtime_error("Malformed row '" + label + "' in substitution matrix");
+            }
+            table.score[row][column] = value;
+            filled[row][column] = true;
         }
     }
+    if (columns.empty()) {
+        throw std::runtime_error(std::string("Empty substitution matrix file: '") + matrix_file + "'");
+    }
+    for (int row : columns) {
+        for (int column : columns) {
+            if (!filled[row][column]) {
+                throw std::runtime_error("Substitution matrix is not square/complete");
+            }
+        }
+        table.present[row] = true;
+    }
+    return table;
 }
 
-//void align(const char *seq1, const char *seq2, const char *matrix_file, int GAP_COST, int GAP_EXT)
+// Map every sequence character to a matrix index. Lowercase letters (e.g.
+// D-residues) are scored as their uppercase counterpart; letters missing
+// from the matrix (U, O, J, ...) are scored as X.
+std::vector<int> encode_sequence(const char *seq, const ScoreTable &table) {
+    const int unknown = table.present['X' - 'A'] ? 'X' - 'A' : -1;
+    const size_t len = strlen(seq);
+    std::vector<int> codes(len);
+    for (size_t i = 0; i < len; ++i) {
+        int idx = letter_index(seq[i]);
+        if (idx < 0) {
+            throw std::invalid_argument(
+                std::string("Invalid character '") + seq[i] + "' at position " +
+                std::to_string(i) + " of sequence to align");
+        }
+        if (!table.present[idx]) idx = unknown;
+        if (idx < 0) {
+            throw std::invalid_argument(
+                std::string("Character '") + seq[i] + "' is not in the substitution matrix");
+        }
+        codes[i] = idx;
+    }
+    return codes;
+}
 
+}  // namespace
 
+// Alignment with affine gap penalties (Gotoh). A gap of length L costs
+// GAP_COST + (L - 1) * GAP_EXT. Leading and trailing gaps (overhangs) are
+// free, so a sequence can be aligned onto any part of the other one.
 Alignment *seq_align(const char *seq1, const char *seq2, const char *matrix_file, int GAP_COST, int GAP_EXT)
 {
-    // std::cout << "Start seq_align "  << std::endl;
-    short int subs_matrix[MATRIX_SIZE][MATRIX_SIZE];
-    int seq1_len = strlen(seq1), seq2_len = strlen(seq2);
-    // std::cout << "Start score matrix memory assignation"  << std::endl;
-    // int score_matrix[seq1_len + 1][seq2_len + 1];
-    // Allocate score matrix dynamically to avoid stack overflow with large sequences
-    std::vector<std::vector<int>> score_matrix(seq1_len + 1, std::vector<int>(seq2_len + 1, 0));
-    
-    // std::cout << "End score matrix memory assignation"  << std::endl;
-    std::vector<int> prev_score_line(seq2_len + 1, FALSE);
-    int prev_score = FALSE;
-    int i, j, counter;
-    // Alignment *alignment = malloc(sizeof(Alignment));
+    const ScoreTable table = read_score_table(matrix_file);
+    const std::vector<int> code_1 = encode_sequence(seq1, table);
+    const std::vector<int> code_2 = encode_sequence(seq2, table);
+    const int n = static_cast<int>(code_1.size());
+    const int m = static_cast<int>(code_2.size());
+    const size_t width = static_cast<size_t>(m) + 1;
+
+    // States: 0 = match/mismatch (M), 1 = gap in seq2 (X), 2 = gap in seq1 (Y).
+    // One traceback byte per cell: bits 0-1 = predecessor state of M,
+    // bits 2-3 = predecessor of X, bits 4-5 = predecessor of Y.
+    std::vector<unsigned char> trace((static_cast<size_t>(n) + 1) * width, 0);
+    std::vector<int> prev_m(width, 0), prev_x(width, NEG_INF), prev_y(width, NEG_INF);
+    std::vector<int> cur_m(width), cur_x(width), cur_y(width);
+
+    auto best3 = [](int a, int b, int c, unsigned char &from) {
+        if (a >= b && a >= c) { from = 0; return a; }
+        if (b >= c) { from = 1; return b; }
+        from = 2;
+        return c;
+    };
+
+    // Best end point over the last row and the last column.
+    int best_score = 0, best_i = n, best_j = 0;
+    unsigned char best_state = 0;
+    auto consider = [&](int value, int i, int j, unsigned char state) {
+        if (value > best_score) {
+            best_score = value;
+            best_i = i;
+            best_j = j;
+            best_state = state;
+        }
+    };
+
+    for (int i = 1; i <= n; ++i) {
+        cur_m[0] = 0;
+        cur_x[0] = NEG_INF;
+        cur_y[0] = NEG_INF;
+        for (int j = 1; j <= m; ++j) {
+            unsigned char from_m, from_x, from_y;
+            cur_m[j] = best3(prev_m[j - 1], prev_x[j - 1], prev_y[j - 1], from_m) +
+                       table.score[code_1[i - 1]][code_2[j - 1]];
+            cur_x[j] = best3(prev_m[j] + GAP_COST, prev_x[j] + GAP_EXT, prev_y[j] + GAP_COST, from_x);
+            cur_y[j] = best3(cur_m[j - 1] + GAP_COST, cur_x[j - 1] + GAP_COST, cur_y[j - 1] + GAP_EXT, from_y);
+            trace[static_cast<size_t>(i) * width + j] =
+                static_cast<unsigned char>(from_m | (from_x << 2) | (from_y << 4));
+        }
+        if (m > 0) {
+            unsigned char state;
+            const int value = best3(cur_m[m], cur_x[m], cur_y[m], state);
+            consider(value, i, m, state);
+        }
+        std::swap(prev_m, cur_m);
+        std::swap(prev_x, cur_x);
+        std::swap(prev_y, cur_y);
+    }
+    if (n > 0) {
+        for (int j = 1; j <= m; ++j) {
+            unsigned char state;
+            const int value = best3(prev_m[j], prev_x[j], prev_y[j], state);
+            consider(value, n, j, state);
+        }
+    }
+
+    // Traceback (built in reverse).
+    std::string rev_1, rev_2;
+    rev_1.reserve(static_cast<size_t>(n + m));
+    rev_2.reserve(static_cast<size_t>(n + m));
+    for (int i = n; i > best_i; --i) { rev_1.push_back(seq1[i - 1]); rev_2.push_back('-'); }
+    for (int j = m; j > best_j; --j) { rev_1.push_back('-'); rev_2.push_back(seq2[j - 1]); }
+
+    int i = best_i, j = best_j;
+    unsigned char state = best_state;
+    while (i > 0 && j > 0) {
+        const unsigned char cell = trace[static_cast<size_t>(i) * width + j];
+        if (state == 0) {
+            rev_1.push_back(seq1[i - 1]);
+            rev_2.push_back(seq2[j - 1]);
+            state = cell & 3;
+            --i; --j;
+        } else if (state == 1) {
+            rev_1.push_back(seq1[i - 1]);
+            rev_2.push_back('-');
+            state = (cell >> 2) & 3;
+            --i;
+        } else {
+            rev_1.push_back('-');
+            rev_2.push_back(seq2[j - 1]);
+            state = (cell >> 4) & 3;
+            --j;
+        }
+    }
+    for (; i > 0; --i) { rev_1.push_back(seq1[i - 1]); rev_2.push_back('-'); }
+    for (; j > 0; --j) { rev_1.push_back('-'); rev_2.push_back(seq2[j - 1]); }
+
     Alignment *alignment = new Alignment;
-
-
-
-    if (!alignment) {
-        throw std::runtime_error("Failed to allocate memory for alignment");
-    }
-
-    // clean input sequences
-    check_seq(seq1);
-    check_seq(seq2);
-
-    // std::cout << "Reading substitution matrix from: " << matrix_file << std::endl;
-    read_matrix(matrix_file, subs_matrix);
-
-    // std::cout << "Substitution matrix loaded successfully." << std::endl;
-
-    for (i = 0; i < seq1_len + 1; i++) score_matrix[i][0] = 0;
-    for (i = 0; i < seq2_len + 1; i++) score_matrix[0][i] = 0;
-    for (i = 0; i <= seq2_len; i++) prev_score_line[i] = FALSE;
-
-
-    int *seq_1_num = seq_to_num(seq1);
-    int *seq_2_num = seq_to_num(seq2);
-
-    int match_score, insert_score, delete_score;
-
-    // std::cout << "Starting matrix filling..." << std::endl;
-
-    for (int i = 1; i <= seq1_len; i++)
-    {
-        prev_score = FALSE;
-        for (int j = 1; j <= seq2_len; j++)
-        {
-            match_score = score_matrix[i - 1][j - 1] + subs_matrix[seq_1_num[i-1]][seq_2_num[j-1]];
-            delete_score = score_matrix[i - 1][j] + (prev_score ? GAP_EXT : GAP_COST);
-            insert_score = score_matrix[i][j - 1] + (prev_score_line[j] ? GAP_EXT : GAP_COST);
-
-            if (match_score > insert_score && match_score > delete_score) {
-                score_matrix[i][j] = match_score;
-                prev_score_line[j] = FALSE;
-                prev_score = FALSE;
-            } else if (delete_score > insert_score) {
-                score_matrix[i][j] = delete_score;
-                prev_score_line[j] = FALSE;
-                prev_score = TRUE;
-            } else {
-                score_matrix[i][j] = insert_score;
-                prev_score_line[j] = TRUE;
-                prev_score = FALSE;
-            }
-        }
-    }
-
-    // std::cout << "Matrix filled successfully." << std::endl;
-
-    // Get max score index:
-    int min_len = (seq1_len < seq2_len) ? seq1_len : seq2_len;
-    int min_i=0, min_j=0, max_score = score_matrix[0][0];
-
-    //int show_num = 15;
-    //for (int i = 0; i < show_num; i++)
-    //{
-    //    for (int j = 0; j < show_num; j++)
-    //    {
-    //        printf ("%3d ", score_matrix[i][j]);
-    //    }
-    //    printf("\n");
-    //}
-
-    //int show_num = 10;
-    //for (int i = seq1_len-show_num; i <= seq1_len; i++)
-    //{
-    //    for (int j = seq2_len-show_num; j <= seq2_len; j++)
-    //    {const char *seq1, const char *seq2
-    //        printf ("%3d ", score_matrix[i][j]);
-    //    }
-    //    printf("\n");
-    //}
-    //printf ("Get max \n");
-    for (int i = min_len; i <= seq1_len; i++)
-    {
-        for (int j = min_len; j <= seq2_len; j++)
-        {
-            //printf ("%3d ", score_matrix[i][j]);
-            if (score_matrix[i][j] > max_score) {
-                max_score = score_matrix[i][j];
-                min_i = i;
-                min_j = j;
-            }
-        }
-        //printf("\n");
-    }
-
-    //printf ("Max score: %d at %d, %d\n", max_score, min_i, min_j);
-
-    alignment->score = max_score;
-
-    // Traceback and compute the alignment using dynamic strings to avoid
-    // fixed-buffer overflows.
-    std::string rev_align_seq_1;
-    std::string rev_align_seq_2;
-    rev_align_seq_1.reserve(seq1_len + seq2_len + 2);
-    rev_align_seq_2.reserve(seq1_len + seq2_len + 2);
-
-    for (i = seq1_len - 1; i >= min_i; i--) {
-        rev_align_seq_1.push_back(seq1[i]);
-        rev_align_seq_2.push_back('-');
-    }
-
-    for (j = seq2_len - 1; j >= min_j; j--) {
-        rev_align_seq_1.push_back('-');
-        rev_align_seq_2.push_back(seq2[j]);
-    }
-
-    int trace_i = min_i - 1;
-    int trace_j = min_j - 1;
-    while (trace_i >= 0 && trace_j >= 0) {
-        if (score_matrix[trace_i + 1][trace_j + 1] == score_matrix[trace_i][trace_j] + subs_matrix[seq_1_num[trace_i]][seq_2_num[trace_j]]) {
-            rev_align_seq_1.push_back(seq1[trace_i--]);
-            rev_align_seq_2.push_back(seq2[trace_j--]);
-        }
-        else if ((score_matrix[trace_i + 1][trace_j + 1] == score_matrix[trace_i][trace_j + 1] + GAP_COST) ||
-                 (score_matrix[trace_i + 1][trace_j + 1] == score_matrix[trace_i][trace_j + 1] + GAP_EXT)) {
-            rev_align_seq_1.push_back(seq1[trace_i--]);
-            rev_align_seq_2.push_back('-');
-        }
-        else {
-            rev_align_seq_1.push_back('-');
-            rev_align_seq_2.push_back(seq2[trace_j--]);
-        }
-    }
-
-    for (i = trace_i + 1; i > 0; i--) {
-        rev_align_seq_1.push_back(seq1[i - 1]);
-        rev_align_seq_2.push_back('-');
-    }
-    for (j = trace_j + 1; j > 0; j--) {
-        rev_align_seq_1.push_back('-');
-        rev_align_seq_2.push_back(seq2[j - 1]);
-    }
-
-    std::string final_align_seq_1(rev_align_seq_1.rbegin(), rev_align_seq_1.rend());
-    std::string final_align_seq_2(rev_align_seq_2.rbegin(), rev_align_seq_2.rend());
-    int align_len = static_cast<int>(final_align_seq_1.size());
-
-    // Inverse the sequences
-    //alignment->seq1 = calloc((align_len + 1), sizeof(char));
+    const size_t align_len = rev_1.size();
     alignment->seq1 = new char[align_len + 1];
-    //alignment->seq2 = calloc((align_len + 1), sizeof(char));
     alignment->seq2 = new char[align_len + 1];
-    if (!alignment->seq1 || !alignment->seq2) {
-        throw std::runtime_error("Failed to allocate memory for aligned sequences");
-    }
-    //printf ("Alignment len align_len: %d\n", align_len + 1);
-
-    for (int k = 0; k < align_len; ++k)
-    {
-        alignment->seq1[k] = final_align_seq_1[k];
-        alignment->seq2[k] = final_align_seq_2[k];
-    }
+    std::copy(rev_1.rbegin(), rev_1.rend(), alignment->seq1);
+    std::copy(rev_2.rbegin(), rev_2.rend(), alignment->seq2);
     alignment->seq1[align_len] = '\0';
     alignment->seq2[align_len] = '\0';
-
-    //printf ("Alignment len %d\n", rev_i);
-
-    delete[] seq_1_num;
-    delete[] seq_2_num;
-    check_seq(alignment->seq1);
-    check_seq(alignment->seq2);
-
-    //print_alignment(alignment);
-
+    alignment->score = best_score;
     return alignment;
 }
 

@@ -71,19 +71,25 @@ def _residue_key(entry):
 	)
 
 
-def _infer_element_from_name(atom_name):
+def _infer_element_from_name(atom_name, resname=""):
+	"""Guess the element from the atom name (element column empty).
+
+	"CA" is an alpha carbon unless the residue itself is a calcium ion.
+	"""
 	letters = [char.upper() for char in atom_name if char.isalpha()]
 	if not letters:
 		return "C"
 	if len(letters) >= 2:
 		pair = "".join(letters[:2])
-		if pair in {"CL", "BR", "SE", "NA", "MG", "ZN", "FE", "CA", "MN", "CU"}:
+		if pair in {"CL", "BR", "SE", "NA", "MG", "ZN", "FE", "MN", "CU"}:
+			return pair
+		if pair == "CA" and resname.strip().upper() == "CA":
 			return pair
 	return letters[0]
 
 
-def _atom_element_symbol(elem, atom_name):
-	symbol = elem.upper() if elem else _infer_element_from_name(atom_name)
+def _atom_element_symbol(elem, atom_name, resname=""):
+	symbol = elem.upper() if elem else _infer_element_from_name(atom_name, resname)
 	return symbol
 
 
@@ -129,8 +135,8 @@ def _included_atom_coords_and_radii(model, probe_radius, include_hydrogen):
 
 	included_mask = []
 	expanded_radii = []
-	for elem, atom_name in zip(model.elem_str, model.name_str):
-		element = _atom_element_symbol(elem, atom_name)
+	for elem, atom_name, resname in zip(model.elem_str, model.name_str, model.resname_str):
+		element = _atom_element_symbol(elem, atom_name, resname)
 		include_atom = include_hydrogen or not _is_hydrogen_like(element)
 		included_mask.append(include_atom)
 		expanded_radii.append(_lookup_vdw_radius(element) + probe_radius)
@@ -383,44 +389,55 @@ def _aggregate_surface_scores(values, weights, reducer, trim_fraction):
 def _polar_atom_mask(model):
 	polar_elements = {"N", "O", "S", "P", "SE"}
 	elements = []
-	for elem, atom_name in zip(model.elem_str, model.name_str):
-		symbol = elem.upper() if elem else _infer_element_from_name(atom_name)
+	for elem, atom_name, resname in zip(model.elem_str, model.name_str, model.resname_str):
+		symbol = elem.upper() if elem else _infer_element_from_name(atom_name, resname)
 		elements.append(symbol)
 	return np.asarray([element in polar_elements for element in elements], dtype=bool)
 
 
 def _group_atom_areas_by_residue(model, atom_areas):
 	polar_mask = _polar_atom_mask(model)
+	# Fetch each column once: every property access converts the whole
+	# column, so indexing them per atom would be quadratic.
+	chains = list(model.chain_str)
+	resids = list(model.resid)
+	insertres = list(model.insertres_str)
+	uniq_resids = list(model.uniq_resid)
+	resnames = list(model.resname_str)
+
 	residue_lookup = {}
 	residue_areas = []
 
 	for atom_index, atom_area in enumerate(atom_areas):
 		key = (
-			model.chain_str[atom_index],
-			model.resid[atom_index],
-			model.insertres_str[atom_index],
-			model.uniq_resid[atom_index],
-			model.resname_str[atom_index],
+			chains[atom_index],
+			resids[atom_index],
+			insertres[atom_index],
+			uniq_resids[atom_index],
+			resnames[atom_index],
 		)
-		if key not in residue_lookup:
-			residue_lookup[key] = len(residue_areas)
+		entry_index = residue_lookup.get(key)
+		if entry_index is None:
+			entry_index = residue_lookup[key] = len(residue_areas)
 			residue_areas.append(
 				{
-					"chain": model.chain_str[atom_index],
-					"resid": model.resid[atom_index],
-					"insertres": model.insertres_str[atom_index],
-					"uniq_resid": model.uniq_resid[atom_index],
-					"resname": model.resname_str[atom_index],
+					"chain": chains[atom_index],
+					"resid": resids[atom_index],
+					"insertres": insertres[atom_index],
+					"uniq_resid": uniq_resids[atom_index],
+					"resname": resnames[atom_index],
 					"area": 0.0,
 					"polar_area": 0.0,
 					"apolar_area": 0.0,
 				}
 			)
-		residue_areas[residue_lookup[key]]["area"] += float(atom_area)
+		entry = residue_areas[entry_index]
+		area = float(atom_area)
+		entry["area"] += area
 		if polar_mask[atom_index]:
-			residue_areas[residue_lookup[key]]["polar_area"] += float(atom_area)
+			entry["polar_area"] += area
 		else:
-			residue_areas[residue_lookup[key]]["apolar_area"] += float(atom_area)
+			entry["apolar_area"] += area
 
 	return residue_areas
 
@@ -550,7 +567,7 @@ def sasa(
 			subset_coor = _coor_from_model(subset_model)
 		else:
 			subset_coor = coor.select_atoms(selection, frame=frame_index)
-			subset_model = subset_coor.models[0]
+			subset_model = subset_coor.models[frame_index]
 
 		if subset_model.len == 0:
 			raise ValueError("No atoms selected for SASA calculation")
@@ -598,7 +615,7 @@ def buried_surface_area(
 		)
 
 		receptor_result = _compute_native_result(
-			receptor_coor.models[0],
+			receptor_coor.models[frame_index],
 			probe_radius,
 			n_points,
 			include_hydrogen,
@@ -606,7 +623,7 @@ def buried_surface_area(
 			by_residue,
 		)
 		ligand_result = _compute_native_result(
-			ligand_coor.models[0],
+			ligand_coor.models[frame_index],
 			probe_radius,
 			n_points,
 			include_hydrogen,
@@ -614,7 +631,7 @@ def buried_surface_area(
 			by_residue,
 		)
 		complex_result = _compute_native_result(
-			complex_coor.models[0],
+			complex_coor.models[frame_index],
 			probe_radius,
 			n_points,
 			include_hydrogen,
@@ -723,8 +740,8 @@ def shape_complementarity(
 		if receptor_indices & ligand_indices:
 			raise ValueError("Receptor and ligand selections must not overlap")
 
-		receptor_model = coor.select_atoms(receptor_sel, frame=frame_index).models[0]
-		ligand_model = coor.select_atoms(ligand_sel, frame=frame_index).models[0]
+		receptor_model = coor.select_atoms(receptor_sel, frame=frame_index).models[frame_index]
+		ligand_model = coor.select_atoms(ligand_sel, frame=frame_index).models[frame_index]
 		receptor_atom_coords, receptor_atom_radii = _included_atom_coords_and_radii(
 			receptor_model,
 			probe_radius,

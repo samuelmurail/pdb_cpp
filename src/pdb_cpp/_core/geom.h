@@ -24,50 +24,101 @@ class CrystalPack {
 
 public:
 
+    /** Parse a PDB CRYST1 record. A malformed record leaves the cell unset. */
     void set_CRYST1_pdb(const std::string& line) {
-        // Parse CRYST1 line
-        alpha = std::stof(line.substr(6, 9));
-        beta = std::stof(line.substr(15, 9));
-        gamma = std::stof(line.substr(24, 9));
-        a = std::stof(line.substr(33, 7));
-        b = std::stof(line.substr(40, 7));
-        c = std::stof(line.substr(47, 7));
-        sGroup = line.substr(56, 10);
-        try
-        {
-            z = std::stoi(line.substr(67, 3));
+        clear();
+        // Columns (1-based): a 7-15, b 16-24, c 25-33, alpha 34-40,
+        // beta 41-47, gamma 48-54, space group 56-66, Z 67-70.
+        try {
+            const float a = std::stof(field(line, 6, 9));
+            const float b = std::stof(field(line, 15, 9));
+            const float c = std::stof(field(line, 24, 9));
+            const float alpha = std::stof(field(line, 33, 7));
+            const float beta = std::stof(field(line, 40, 7));
+            const float gamma = std::stof(field(line, 47, 7));
+            int z = 1;
+            try {
+                z = std::stoi(field(line, 66, 4));
+            } catch (const std::exception&) {
+                z = 1;
+            }
+            set_cell(a, b, c, alpha, beta, gamma, trim(field(line, 55, 11)), z);
+        } catch (const std::exception&) {
+            clear();
         }
-        catch(const std::exception&)
-        {
-            z = 1;
-        }
-        
     }
 
+    /** Set the unit cell (lengths in Angstrom, angles in degrees). */
+    void set_cell(float a, float b, float c, float alpha, float beta, float gamma,
+                  const std::string &space_group = "P 1", int z = 1) {
+        len_a_ = a;
+        len_b_ = b;
+        len_c_ = c;
+        alpha_ = alpha;
+        beta_ = beta;
+        gamma_ = gamma;
+        space_group_ = space_group.empty() ? "P 1" : space_group;
+        z_ = z > 0 ? z : 1;
+    }
+
+    /** True when a complete, finite unit cell is stored. */
+    bool has_cell() const {
+        for (float v : {len_a_, len_b_, len_c_, alpha_, beta_, gamma_}) {
+            if (!std::isfinite(v)) return false;
+        }
+        return true;
+    }
+
+    /** CRYST1 record, or an empty string when no cell is stored. */
     std::string get_pdb_crystal_pack() const {
+        if (!has_cell()) {
+            return "";
+        }
         std::stringstream ss;
         ss << "CRYST1"
-           << std::setw(9) << std::setprecision(3) << std::fixed << alpha
-           << std::setw(9) << std::setprecision(3) << std::fixed << beta
-           << std::setw(9) << std::setprecision(3) << std::fixed << gamma
-           << std::setw(7) << std::setprecision(2) << std::fixed << a
-           << std::setw(7) << std::setprecision(2) << std::fixed << b
-           << std::setw(7) << std::setprecision(2) << std::fixed << c
-           << " P" << sGroup << "  "
-           << std::setw(2) << z << "\n";
+           << std::setw(9) << std::setprecision(3) << std::fixed << len_a_
+           << std::setw(9) << std::setprecision(3) << std::fixed << len_b_
+           << std::setw(9) << std::setprecision(3) << std::fixed << len_c_
+           << std::setw(7) << std::setprecision(2) << std::fixed << alpha_
+           << std::setw(7) << std::setprecision(2) << std::fixed << beta_
+           << std::setw(7) << std::setprecision(2) << std::fixed << gamma_
+           << " " << std::left << std::setw(11) << space_group_.substr(0, 11)
+           << std::right << std::setw(4) << z_ << "\n";
         return ss.str();
     }
 
-
     void clear() {
-        alpha = beta = gamma = a = b = c = kNaNf;
+        len_a_ = len_b_ = len_c_ = alpha_ = beta_ = gamma_ = kNaNf;
+        space_group_.clear();
+        z_ = 1;
     }
+
+    float a() const { return len_a_; }
+    float b() const { return len_b_; }
+    float c() const { return len_c_; }
+    float alpha() const { return alpha_; }
+    float beta() const { return beta_; }
+    float gamma() const { return gamma_; }
+    int z() const { return z_; }
+    const std::string &space_group() const { return space_group_; }
 
 private:
 
-    float alpha=kNaNf, beta=kNaNf, gamma=kNaNf, a=kNaNf, b=kNaNf, c=kNaNf;
-    int z;
-    std::string sGroup;
+    static std::string field(const std::string &line, size_t pos, size_t len) {
+        return pos < line.size() ? line.substr(pos, len) : std::string();
+    }
+
+    static std::string trim(const std::string &value) {
+        const size_t first = value.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) return "";
+        const size_t last = value.find_last_not_of(" \t\r\n");
+        return value.substr(first, last - first + 1);
+    }
+
+    float len_a_ = kNaNf, len_b_ = kNaNf, len_c_ = kNaNf;
+    float alpha_ = kNaNf, beta_ = kNaNf, gamma_ = kNaNf;
+    int z_ = 1;
+    std::string space_group_;
 
 };
 

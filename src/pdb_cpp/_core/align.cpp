@@ -30,6 +30,18 @@ using namespace std::chrono;
 
 using namespace std;
 
+// Throw std::out_of_range (IndexError in Python) for atom indices that do
+// not exist in a model, instead of reading out of bounds.
+static void check_atom_indices(const vector<int> &indices, size_t atom_num, const char *label) {
+    for (int idx : indices) {
+        if (idx < 0 || static_cast<size_t>(idx) >= atom_num) {
+            throw out_of_range(string("Atom index ") + to_string(idx) + " out of range for " +
+                               label + " structure with " + to_string(atom_num) + " atoms");
+        }
+    }
+}
+
+
 // Keep the alignment logic explicit here so chain mapping, scoring, and RMSD
 // behavior remain easy to inspect next to the Python-facing wrappers.
 
@@ -353,7 +365,8 @@ pair<vector<int>, vector<int>> get_common_atoms(
     const vector<string> &chain_1,
     const vector<string> &chain_2,
     const vector<string> &back_names,
-    const string &matrix_file
+    const string &matrix_file,
+    bool identical_only
 ) {
     /**
      * Get atom selection in common for two Coor objects based on sequence alignment.
@@ -364,6 +377,8 @@ pair<vector<int>, vector<int>> get_common_atoms(
      * - chain_1: List of chains to consider in the first coordinate
      * - chain_2: List of chains to consider in the second coordinate
      * - back_names: List of backbone atom names
+     * - identical_only: keep only aligned residues with identical one-letter
+     *   codes (as DockQ does); otherwise all aligned residue pairs are kept
      *
      * Returns:
      * - pair of vectors containing indices for coor_1 and coor_2 respectively
@@ -474,24 +489,15 @@ pair<vector<int>, vector<int>> get_common_atoms(
             unordered_set<int> selected_atoms(selected.begin(), selected.end());
             unordered_map<string, vector<NucleicResidue>> by_chain;
             Model model = coor.get_Models(0);
-            const auto &chain_array = model.get_chain();
             const auto &residue_array = model.get_uniqresid();
             const auto &name_array = model.get_name();
             const auto &resname_array = model.get_resname();
 
-            auto chain_name = [](const array<char, 2> &chain) {
-                string value;
-                for (char letter : chain) {
-                    if (letter != '\0' && letter != ' ') value.push_back(letter);
-                }
-                return value;
-            };
-
             unordered_set<string> requested(chains.begin(), chains.end());
             unordered_map<string, unordered_map<int, size_t>> residue_positions;
-            for (size_t atom_index = 0; atom_index < chain_array.size(); ++atom_index) {
+            for (size_t atom_index = 0; atom_index < model.size(); ++atom_index) {
                 if (!selected_atoms.count(static_cast<int>(atom_index))) continue;
-                string chain = chain_name(chain_array[atom_index]);
+                string chain = model.get_chain_id(atom_index);
                 if (!requested.count(chain)) continue;
                 auto &residues = by_chain[chain];
                 int residue_id = residue_array[atom_index];
@@ -539,6 +545,7 @@ pair<vector<int>, vector<int>> get_common_atoms(
             if (align_seq_1[position] != '-') residue_1 = &ordered_1[index_1++];
             if (align_seq_2[position] != '-') residue_2 = &ordered_2[index_2++];
             if (residue_1 == nullptr || residue_2 == nullptr) continue;
+            if (identical_only && residue_1->code != residue_2->code) continue;
             for (const auto &atom_name : back_names) {
                 auto atom_1 = residue_1->atoms.find(atom_name);
                 auto atom_2 = residue_2->atoms.find(atom_name);
@@ -554,85 +561,103 @@ pair<vector<int>, vector<int>> get_common_atoms(
         return make_pair(align_sel_1, align_sel_2);
     }
 
-    // Build concatenated sequences in the same chain order as the selections.
-    string seq_1 = "";
-    for (const auto &chain : chain_1) {
-        auto sequence = sel_1_seq.find(chain);
-        if (sequence == sel_1_seq.end()) {
-            throw runtime_error("No sequence found for selected chain " + chain);
-        }
-        string chain_seq = sequence->second;
-        // Remove gaps (replace "-" with "")
-        chain_seq.erase(remove(chain_seq.begin(), chain_seq.end(), '-'), chain_seq.end());
-        seq_1 += chain_seq;
-    }
-    
-    string seq_2 = "";
-    for (const auto &chain : chain_2) {
-        auto sequence = sel_2_seq.find(chain);
-        if (sequence == sel_2_seq.end()) {
-            throw runtime_error("No sequence found for selected chain " + chain);
-        }
-        string chain_seq = sequence->second;
-        // Remove gaps (replace "-" with "")
-        chain_seq.erase(remove(chain_seq.begin(), chain_seq.end(), '-'), chain_seq.end());
-        seq_2 += chain_seq;
-    }
+    // Group the selected backbone atoms by residue, chain by chain, in the
+    // order requested by chain_1 / chain_2 (not the file order), and keep
+    // each residue's atoms keyed by name so atoms are paired by name.
+    using ResidueAtoms = unordered_map<string, int>;
+    auto collect_protein = [&](const Coor &coor, const vector<int> &selected,
+                               const vector<string> &chains,
+                               const unordered_map<string, string> &sequences,
+                               const char *label) {
+        const Model model = coor.get_Models(0);
+        const auto &residue_array = model.get_uniqresid();
+        const auto &name_array = model.get_name();
 
-    // Assertions to check completeness
-    if (sel_index_1.size() != seq_1.length() * back_names.size()) {
-        throw std::runtime_error("Incomplete backbone atoms for first Coor object, you might consider using the remove_incomplete_residues method before.");
-    }
-    if (sel_index_2.size() != seq_2.length() * back_names.size()) {
-        throw std::runtime_error("Incomplete backbone atoms for second Coor object, you might consider using the remove_incomplete_residues method before.");
-    }
+        unordered_map<string, vector<ResidueAtoms>> by_chain;
+        unordered_map<string, unordered_map<int, size_t>> positions;
+        for (int atom_index : selected) {
+            const string chain = model.get_chain_id(static_cast<size_t>(atom_index));
+            auto &residues = by_chain[chain];
+            auto &chain_positions = positions[chain];
+            const int residue_id = residue_array[atom_index];
+            auto it = chain_positions.find(residue_id);
+            if (it == chain_positions.end()) {
+                it = chain_positions.emplace(residue_id, residues.size()).first;
+                residues.emplace_back();
+            }
+            const string atom_name(
+                name_array[atom_index].data(),
+                strnlen(name_array[atom_index].data(), name_array[atom_index].size()));
+            if (!residues[it->second].emplace(atom_name, atom_index).second) {
+                throw runtime_error(string("Duplicate backbone atom ") + atom_name +
+                                    " in " + label + " Coor object");
+            }
+        }
 
-    // Perform sequence alignment
-    auto start = high_resolution_clock::now();
-    // cout << "Aligning sequences..." << endl;
-    Alignment_cpp *alignment = nucleic_1
-        ? sequence_align_nucleic(seq_1, seq_2)
-        : sequence_align(seq_1, seq_2, matrix_file);
-    auto stop = high_resolution_clock::now();
-    auto duration = duration_cast<microseconds>(stop - start);
-    // cout << "Alignment duration :" << duration.count()/1e6 << endl;
+        string seq;
+        vector<ResidueAtoms> ordered;
+        for (const auto &chain : chains) {
+            auto sequence = sequences.find(chain);
+            if (sequence == sequences.end()) {
+                throw runtime_error("No sequence found for selected chain " + chain);
+            }
+            string chain_seq = sequence->second;
+            chain_seq.erase(remove(chain_seq.begin(), chain_seq.end(), '-'), chain_seq.end());
+            const auto &residues = by_chain[chain];
+            bool complete = residues.size() == chain_seq.size();
+            for (const auto &residue : residues) {
+                if (!complete) break;
+                for (const auto &name : back_names) {
+                    if (!residue.count(name)) {
+                        complete = false;
+                        break;
+                    }
+                }
+            }
+            if (!complete) {
+                throw runtime_error(string("Incomplete backbone atoms for ") + label +
+                                    " Coor object, you might consider using the "
+                                    "remove_incomplete_residues method before.");
+            }
+            seq += chain_seq;
+            ordered.insert(ordered.end(), residues.begin(), residues.end());
+        }
+        return make_pair(seq, ordered);
+    };
+
+    auto [seq_1, residues_1] = collect_protein(coor_1, sel_index_1, chain_1, sel_1_seq, "first");
+    auto [seq_2, residues_2] = collect_protein(coor_2, sel_index_2, chain_2, sel_2_seq, "second");
+
+    Alignment_cpp *alignment = sequence_align(seq_1, seq_2, matrix_file);
     string align_seq_1 = alignment->seq1;
     string align_seq_2 = alignment->seq2;
     delete alignment;
 
-    // print_alignment(alignment);
-    // cout << "Alignment score: " << alignment.score << endl;
-    // Build aligned selections
     vector<int> align_sel_1;
     vector<int> align_sel_2;
-
-    size_t index_sel_1 = 0;
-    size_t index_sel_2 = 0;
-    size_t back_num = back_names.size();
-
+    size_t index_1 = 0;
+    size_t index_2 = 0;
     for (size_t i = 0; i < align_seq_1.length(); ++i) {
-        if (align_seq_1[i] != '-' && align_seq_2[i] != '-') {
-            // Both sequences have residues at this position
-            for (size_t j = 0; j < back_num; ++j) {
-                align_sel_1.push_back(sel_index_1[index_sel_1 + j]);
-                align_sel_2.push_back(sel_index_2[index_sel_2 + j]);
+        const bool has_1 = align_seq_1[i] != '-';
+        const bool has_2 = align_seq_2[i] != '-';
+        const bool keep = has_1 && has_2 &&
+            (!identical_only ||
+             toupper(static_cast<unsigned char>(align_seq_1[i])) ==
+             toupper(static_cast<unsigned char>(align_seq_2[i])));
+        if (keep) {
+            for (const auto &name : back_names) {
+                align_sel_1.push_back(residues_1[index_1].at(name));
+                align_sel_2.push_back(residues_2[index_2].at(name));
             }
-            index_sel_1 += back_num;
-            index_sel_2 += back_num;
-        } else if (align_seq_1[i] != '-') {
-            // Only first sequence has residue
-            index_sel_1 += back_num;
-        } else {
-            // Only second sequence has residue
-            index_sel_2 += back_num;
         }
+        if (has_1) ++index_1;
+        if (has_2) ++index_2;
     }
 
     if (align_sel_1.size() != align_sel_2.size()) {
         throw std::runtime_error("Two selections don't have the same atom number");
     }
 
-    
     return make_pair(align_sel_1, align_sel_2);
 
 }
@@ -645,7 +670,8 @@ tuple<vector<float>, vector<int>, vector<int>> align_seq_based(
     const vector<string> &chain_2,
     const vector<string> &back_names,
     const string &matrix_file,
-    const int frame_ref
+    const int frame_ref,
+    bool identical_only
 ) {
     vector<float> rmsd_vec;
     vector<int> index_1, index_2;
@@ -656,7 +682,8 @@ tuple<vector<float>, vector<int>, vector<int>> align_seq_based(
         chain_1,
         chain_2,
         back_names,
-        matrix_file);
+        matrix_file,
+        identical_only);
     
     // cout << "index_1.size() =" << index_1.size() << endl;
     // cout << "index_2.size() =" << index_2.size() << endl;
@@ -802,6 +829,12 @@ float rmsd(
     const auto& y_2 = model_2.get_y();
     const auto& z_2 = model_2.get_z();
 
+    if (index_1.empty() || index_1.size() != index_2.size()) {
+        throw invalid_argument("RMSD needs two non-empty index lists of the same length");
+    }
+    check_atom_indices(index_1, model_1.size(), "the first");
+    check_atom_indices(index_2, model_2.size(), "the second");
+
     float square_sum = 0, dx, dy, dz;
     for (size_t i=0; i < index_1.size(); i++) {
         dx = x_1[index_1[i]] - x_2[index_2[i]];
@@ -852,6 +885,10 @@ void coor_align(
     
     // Get reference model and calculate centroid for reference coordinates
     Model ref_model = coor_2.get_Models(frame_ref);
+    check_atom_indices(index_2, ref_model.size(), "the reference");
+    for (size_t m = 0; m < coor_1.model_size(); ++m) {
+        check_atom_indices(index_1, coor_1.get_Models(static_cast<int>(m)).size(), "the mobile");
+    }
     std::array<float, 3> centroid_2 = ref_model.get_centroid(index_2);
     
     // Extract reference coordinates for index_2 after centering

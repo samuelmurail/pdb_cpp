@@ -7,6 +7,7 @@
  */
 
 #include <vector>
+#include <stdexcept>
 #include <string>
 #include <array>
 #include <cstddef>
@@ -48,7 +49,23 @@ public:
     /** Return the current active frame index. */
     size_t get_active_model() const { return active_model; };
     /** Set the active frame index. */
-    void set_active_model(size_t model) { active_model = model; };
+    void set_active_model(size_t model) {
+        if (model != 0 && model >= models_.size()) {
+            throw std::out_of_range("Active model index out of range");
+        }
+        active_model = model;
+    };
+    /**
+     * Resolve a frame argument: a negative value means the active model.
+     * Throws std::out_of_range (IndexError in Python) for invalid frames.
+     */
+    size_t resolve_frame(long frame) const {
+        const size_t idx = frame < 0 ? active_model : static_cast<size_t>(frame);
+        if (idx >= models_.size()) {
+            throw std::out_of_range("Frame index out of range");
+        }
+        return idx;
+    }
     /** Return the atom count for the active frame. */
     size_t size() const {
         if (models_.empty() || active_model >= models_.size()) {
@@ -82,45 +99,50 @@ public:
     Coor remove_incomplete_backbone_residues(const std::vector<std::string> &back_atom) const;
 
     /** Return a model by value. */
-    Model get_Models(int i) const { return models_[i]; }
+    Model get_Models(int i) const {
+        if (i < 0 || static_cast<size_t>(i) >= models_.size()) {
+            throw std::out_of_range("Model index out of range");
+        }
+        return models_[i];
+    }
     /** Return all stored models by value. */
     std::vector<Model> get_all_Models() const { return models_; }
 
-    /** Per-atom getters for the active model. */
-    const std::vector<float> &get_x(size_t frame = 0) const { return models_[frame].get_x(); }
-    const std::vector<float> &get_y(size_t frame = 0) const { return models_[frame].get_y(); }
-    const std::vector<float> &get_z(size_t frame = 0) const { return models_[frame].get_z(); }
-    const std::vector<float> &get_beta(size_t frame = 0) const { return models_[frame].get_beta(); }
-    const std::vector<float> &get_occ(size_t frame = 0) const { return models_[frame].get_occ(); }
-    const std::vector<int> &get_num(size_t frame = 0) const { return models_[frame].get_num(); }
-    const std::vector<int> &get_resid(size_t frame = 0) const { return models_[frame].get_resid(); }
-    const std::vector<int> &get_uniqresid(size_t frame = 0) const { return models_[frame].get_uniqresid(); }
-    const std::vector<std::array<char, 5>> &get_name(size_t frame = 0) const { return models_[frame].get_name(); }
-    const std::vector<std::array<char, 5>> &get_resname(size_t frame = 0) const { return models_[frame].get_resname(); }
-    const std::vector<std::array<char, 5>> &get_elem(size_t frame = 0) const { return models_[frame].get_elem(); }
-    const std::vector<std::array<char, 2>> &get_chain(size_t frame = 0) const { return models_[frame].get_chain(); }
-    std::vector<std::string> get_chain_str(size_t frame = 0) const { return models_[frame].get_chain_str(); }
-    const std::vector<bool> &get_has_contact(size_t frame = 0) const { return models_[frame].get_has_contact(); }
-    const std::vector<std::array<char, 2>> &get_alterloc(size_t frame = 0) const { return models_[frame].get_alterloc(); }
-    const std::vector<std::array<char, 2>> &get_insertres(size_t frame = 0) const { return models_[frame].get_insertres(); }
+    /** Per-atom getters; frame defaults to the active model. */
+    const std::vector<float> &get_x(long frame = -1) const { return models_[resolve_frame(frame)].get_x(); }
+    const std::vector<float> &get_y(long frame = -1) const { return models_[resolve_frame(frame)].get_y(); }
+    const std::vector<float> &get_z(long frame = -1) const { return models_[resolve_frame(frame)].get_z(); }
+    const std::vector<float> &get_beta(long frame = -1) const { return models_[resolve_frame(frame)].get_beta(); }
+    const std::vector<float> &get_occ(long frame = -1) const { return models_[resolve_frame(frame)].get_occ(); }
+    const std::vector<int> &get_num(long frame = -1) const { return models_[resolve_frame(frame)].get_num(); }
+    const std::vector<int> &get_resid(long frame = -1) const { return models_[resolve_frame(frame)].get_resid(); }
+    const std::vector<int> &get_uniqresid(long frame = -1) const { return models_[resolve_frame(frame)].get_uniqresid(); }
+    const std::vector<std::array<char, 5>> &get_name(long frame = -1) const { return models_[resolve_frame(frame)].get_name(); }
+    const std::vector<std::array<char, 5>> &get_resname(long frame = -1) const { return models_[resolve_frame(frame)].get_resname(); }
+    const std::vector<std::array<char, 5>> &get_elem(long frame = -1) const { return models_[resolve_frame(frame)].get_elem(); }
+    const std::vector<std::array<char, 2>> &get_chain(long frame = -1) const { return models_[resolve_frame(frame)].get_chain(); }
+    std::vector<std::string> get_chain_str(long frame = -1) const { return models_[resolve_frame(frame)].get_chain_str(); }
+    const std::vector<bool> &get_has_contact(long frame = -1) const { return models_[resolve_frame(frame)].get_has_contact(); }
+    const std::vector<std::array<char, 2>> &get_alterloc(long frame = -1) const { return models_[resolve_frame(frame)].get_alterloc(); }
+    const std::vector<std::array<char, 2>> &get_insertres(long frame = -1) const { return models_[resolve_frame(frame)].get_insertres(); }
 
     /** Per-atom setters for the active model. */
-    void set_x(size_t index, float v)  { models_[active_model].set_x(index, v); }
-    void set_y(size_t index, float v)  { models_[active_model].set_y(index, v); }
-    void set_z(size_t index, float v)  { models_[active_model].set_z(index, v); }
-    void set_beta(size_t index, float v) { models_[active_model].set_beta(index, v); }
-    void set_occ(size_t index, float v)  { models_[active_model].set_occ(index, v); }
-    void set_num(size_t index, int v)    { models_[active_model].set_num(index, v); }
-    void set_resid(size_t index, int v)  { models_[active_model].set_resid(index, v); }
-    void set_uniqresid(size_t index, int v) { models_[active_model].set_uniqresid(index, v); }
-    void set_name(size_t index, const std::string &v)      { models_[active_model].set_name(index, v); }
-    void set_resname(size_t index, const std::string &v)   { models_[active_model].set_resname(index, v); }
-    void set_elem(size_t index, const std::string &v)      { models_[active_model].set_elem(index, v); }
-    void set_chain(size_t index, const std::string &v)     { models_[active_model].set_chain(index, v); }
-    void set_has_contact(const std::vector<bool> &values) { models_[active_model].set_has_contact(values); }
-    void set_has_contact_at(size_t index, bool value) { models_[active_model].set_has_contact(index, value); }
-    void set_alterloc(size_t index, const std::string &v)  { models_[active_model].set_alterloc(index, v); }
-    void set_insertres(size_t index, const std::string &v) { models_[active_model].set_insertres(index, v); }
+    void set_x(size_t index, float v)  { models_[resolve_frame(-1)].set_x(index, v); }
+    void set_y(size_t index, float v)  { models_[resolve_frame(-1)].set_y(index, v); }
+    void set_z(size_t index, float v)  { models_[resolve_frame(-1)].set_z(index, v); }
+    void set_beta(size_t index, float v) { models_[resolve_frame(-1)].set_beta(index, v); }
+    void set_occ(size_t index, float v)  { models_[resolve_frame(-1)].set_occ(index, v); }
+    void set_num(size_t index, int v)    { models_[resolve_frame(-1)].set_num(index, v); }
+    void set_resid(size_t index, int v)  { models_[resolve_frame(-1)].set_resid(index, v); }
+    void set_uniqresid(size_t index, int v) { models_[resolve_frame(-1)].set_uniqresid(index, v); }
+    void set_name(size_t index, const std::string &v)      { models_[resolve_frame(-1)].set_name(index, v); }
+    void set_resname(size_t index, const std::string &v)   { models_[resolve_frame(-1)].set_resname(index, v); }
+    void set_elem(size_t index, const std::string &v)      { models_[resolve_frame(-1)].set_elem(index, v); }
+    void set_chain(size_t index, const std::string &v)     { models_[resolve_frame(-1)].set_chain(index, v); }
+    void set_has_contact(const std::vector<bool> &values) { models_[resolve_frame(-1)].set_has_contact(values); }
+    void set_has_contact_at(size_t index, bool value) { models_[resolve_frame(-1)].set_has_contact(index, value); }
+    void set_alterloc(size_t index, const std::string &v)  { models_[resolve_frame(-1)].set_alterloc(index, v); }
+    void set_insertres(size_t index, const std::string &v) { models_[resolve_frame(-1)].set_insertres(index, v); }
 
     // void set_crystal(float a, float b, float c, float alpha, float beta, float gamma) {
     //     crystal_pack_.set_unit_cell(alpha, beta, gamma, a, b, c);

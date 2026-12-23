@@ -51,7 +51,7 @@ def test_coor_align_basic():
     # print(f"Using {min_atoms} CA atoms for alignment")
 
     assert len(ca_indices_1) == len(ca_indices_2)
-    assert len(ca_indices_1) == 1080
+    assert len(ca_indices_1) == 1172
 
     # Get initial positions before alignment
     model1 = coor1.get_Models(0)
@@ -94,7 +94,7 @@ def test_coor_align_basic():
 
     rmsd = np.sqrt(rmsd / min_atoms)
     print(f"\nRMSD after alignment: {rmsd:.4f} Å")
-    assert pytest.approx(rmsd, 0.01) == 10.6710
+    assert rmsd == pytest.approx(9.8329, 0.01)
 
 
 # def test_pdb_numpy_coor_align_basic():
@@ -185,3 +185,58 @@ def test_coor_align_basic():
 #         print(f"✗ Test failed with error: {e}")
 #         import traceback
 #         traceback.print_exc()
+
+
+def _names(coor, indices):
+    names = coor.name_str
+    return [names[i] for i in indices]
+
+
+def test_get_common_atoms_respects_requested_chain_order():
+    """Chains must be paired in the requested order, not the file order."""
+    from .datafiles import PDB_1RXZ
+
+    coor = Coor(PDB_1RXZ).select_atoms("protein")
+    idx_1, idx_2 = core.get_common_atoms(coor, coor, ["B", "A"], ["A"])
+    assert len(idx_1) > 0
+    xyz = coor.xyz
+    # Chain A of the first structure must be matched onto chain A itself.
+    np.testing.assert_allclose(xyz[idx_1], xyz[idx_2])
+    assert _names(coor, idx_1) == _names(coor, idx_2)
+
+
+def test_get_common_atoms_pairs_atoms_by_name(tmp_path):
+    """Atoms must be paired by name even if their order differs per residue."""
+    from itertools import groupby
+    from .datafiles import PDB_1Y0M
+
+    lines = [line for line in open(PDB_1Y0M) if line.startswith("ATOM")]
+    reordered = []
+    for _, group in groupby(lines, key=lambda line: line[17:27]):
+        group = list(group)
+        reordered += [l for l in group if l[12:16] == " CA "]
+        reordered += [l for l in group if l[12:16] != " CA "]
+    path = tmp_path / "reordered.pdb"
+    path.write_text("".join(reordered) + "END\n")
+
+    ref = Coor(PDB_1Y0M).select_atoms("protein")
+    moved = Coor(str(path))
+    idx_1, idx_2 = core.get_common_atoms(ref, moved)
+    assert len(idx_1) > 0
+    assert _names(ref, idx_1) == _names(moved, idx_2)
+    assert core.align_seq_based(ref, moved)[0][0] == pytest.approx(0.0, abs=1e-3)
+
+
+def test_out_of_range_atom_indices_raise():
+    """Invalid atom indices must raise instead of crashing or reading garbage."""
+    from .datafiles import PDB_1Y0M
+
+    coor = Coor(PDB_1Y0M)
+    other = Coor(PDB_1Y0M)
+    for bad in (10**6, coor.len, -1):
+        with pytest.raises(IndexError):
+            core.rmsd(coor, other, [5], [bad])
+        with pytest.raises(IndexError):
+            core.coor_align(coor, other, [bad], [5])
+        with pytest.raises(IndexError):
+            core.align_index_based(coor, other, [5], [bad])

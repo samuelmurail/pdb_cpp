@@ -259,3 +259,109 @@ def test_dockq_cli_forwards_peptide_flag(monkeypatch, capsys):
     assert exit_code == 0
     assert captured["peptide"] is True
     assert payload["GlobalDockQ"] == []
+
+
+def test_dockq_multi_model_scores_each_model_independently():
+    """Fnat/Fnonnat/clashes of model k must only depend on model k."""
+    import numpy as np
+    from .datafiles import PDB_1RXZ
+
+    native = Coor(PDB_1RXZ)
+    decoy = native.get_Models(0)
+    seq = native.get_aa_seq()
+    lig = min(seq, key=lambda c: len(seq[c].replace("-", "")))
+    chains = np.array(decoy.chain_str)
+    xs = decoy.get_x()
+    for i in np.where(chains == lig)[0]:
+        decoy.set_x(int(i), xs[i] + 6.0)
+
+    def build(*models):
+        coor = Coor()
+        for model in models:
+            coor.add_Model(model)
+        return coor
+
+    single = {
+        "decoy": analysis.dockQ(build(decoy), native),
+        "native": analysis.dockQ(build(native.get_Models(0)), native),
+    }
+    for order in (("decoy", "native"), ("native", "decoy")):
+        models = [decoy if name == "decoy" else native.get_Models(0) for name in order]
+        multi = analysis.dockQ(build(*models), native)
+        for frame, name in enumerate(order):
+            for key in ("Fnat", "Fnonnat", "DockQ", "clashes"):
+                assert multi[key][frame] == pytest.approx(single[name][key][0]), (order, key)
+
+    assert single["native"]["Fnat"][0] == pytest.approx(1.0)
+    assert single["native"]["DockQ"][0] == pytest.approx(1.0)
+
+
+def test_dockq_multimer_chain_map_with_missing_model_chain():
+    """A chain_map naming an absent model chain skips that interface."""
+    model_coor = Coor(PDB_1A2K_MODEL)
+    native_coor = Coor(PDB_1A2K)
+    chain_map = {"A": "B", "B": "A", "C": "Z"}
+
+    result = analysis.dockQ_multimer(model_coor, native_coor, chain_map=chain_map)
+
+    assert result["interfaces"][("A", "C")] is None
+    assert result["interfaces"][("B", "C")] is None
+    ref = DOCKQ_MULTIMER_REFERENCES["1a2k_BAC_ABC"]["interfaces"][("A", "B")]
+    assert result["interfaces"][("A", "B")]["DockQ"][0] == pytest.approx(ref["DockQ"], abs=0.005)
+
+
+def test_dockq_cli_text_table_has_aligned_columns(capsys):
+    exit_code = dockq_cli_main([PDB_1A2K_MODEL, PDB_1A2K])
+    lines = capsys.readouterr().out.splitlines()
+    assert exit_code == 0
+    header_index = next(i for i, l in enumerate(lines) if l.startswith("native_if"))
+    header = lines[header_index].split("\t")
+    assert header == [
+        "native_if", "model_if", "DockQ", "Fnat", "Fnonnat",
+        "LRMSD", "iRMSD", "rRMSD", "clashes",
+    ]
+    for row in lines[header_index + 1:]:
+        if row.strip():
+            assert len(row.split("\t")) == len(header)
+
+
+def test_dockq_native_chains_default_to_model_chains():
+    """Chains given for the model are reused for the native by default.
+
+    The native used to fall back to "shortest chain is the ligand, the rest is
+    the receptor", ignoring the chains requested for the model.
+    """
+    model_coor = Coor(PDB_DIMER_DIMER_MODEL)
+    native_coor = Coor(PDB_DIMER_DIMER)
+    chains = dict(rec_chains=["H"], lig_chains=["A"])
+
+    implicit = analysis.dockQ(model_coor, native_coor, **chains)
+    explicit = analysis.dockQ(
+        model_coor,
+        native_coor,
+        native_rec_chains=chains["rec_chains"],
+        native_lig_chains=chains["lig_chains"],
+        **chains,
+    )
+    for key in ("DockQ", "Fnat", "iRMSD", "LRMSD"):
+        assert implicit[key][0] == pytest.approx(explicit[key][0])
+
+
+def test_sequences_are_in_file_chain_order():
+    """get_aa_seq follows the file order, not the C++ hash-map order (which
+    differs between MSVC and libstdc++/libc++)."""
+    for path in (PDB_1JD4, PDB_5M6N, PDB_DIMER_DIMER):
+        coor = Coor(path)
+        chains = [c for c in coor.get_uniq_chain_str() if c in coor.get_aa_seq()]
+        assert list(coor.get_aa_seq()) == chains
+        assert list(coor.get_aa_na_seq()) == [
+            c for c in coor.get_uniq_chain_str() if c in coor.get_aa_na_seq()
+        ]
+
+
+def test_default_ligand_tie_picks_last_chain():
+    """1jd4 has two 96-residue chains: the ligand must be the second one,
+    on every platform."""
+    assert dockq_module._shortest_chain({"A": "X" * 96, "B": "X" * 96}) == "B"
+    assert dockq_module._shortest_chain({"A": "X" * 90, "B": "X" * 96}) == "A"
+    assert dockq_module._shortest_chain({"A": "XX-X", "B": "XXXX"}) == "A"

@@ -56,7 +56,9 @@ REFERENCE_1Y0M_TOP5 = [
     ("A", "GLN", "N", "A", "GLU", "OE1", 1.849, 2.845, 168.21),
     ("A", "GLU", "N", "A", "LYS", "O",  1.850, 2.841, 166.25),
 ]
-REFERENCE_1Y0M_N_BONDS = 36   # total bonds with angle_cutoff=120°
+# Total bonds with angle_cutoff=120°. (The former value, 36, counted two
+# ASN/GLN amide bonds twice: both rebuilt H of an NH2 group were identical.)
+REFERENCE_1Y0M_N_BONDS = 34
 REFERENCE_2RRI_N_BONDS = 20
 
 
@@ -165,7 +167,11 @@ def test_hbonds_protein_to_nucleic_include_backbone_acceptors_1a0a():
     }
     acceptor_names = {hb.acceptor_name for hb in hb_list}
 
-    assert len(unique_keys) == 6
+    # Side-chain H are rebuilt from their bonded neighbours (e.g. CZ/CD for
+    # ARG NE, CE for LYS NZ); this recovers more of the bonds seen with
+    # explicit hydrogens than the former CA-based placement.
+    assert len(unique_keys) == 10
+    assert len(unique_keys) == len(hb_list)
     assert {"OP1", "OP2"}.issubset(acceptor_names)
 
 
@@ -185,3 +191,32 @@ def test_core_compute_hbonds_direct():
     assert len(hb_list) > 0
     for hb in hb_list:
         assert hb.donor_resid != hb.acceptor_resid
+
+
+def test_hbonds_reconstructed_h_are_not_duplicated():
+    """Rebuilt hydrogens must not report the same H-bond several times."""
+    from .datafiles import PDB_1A2K
+
+    coor = Coor(PDB_1A2K)
+    hb_list = analysis_hbonds(coor)[0]
+    assert hb_list
+    keys = [
+        (hb.donor_resid, hb.donor_heavy_name, hb.acceptor_resid, hb.acceptor_name)
+        for hb in hb_list
+    ]
+    assert len(keys) == len(set(keys))
+
+
+def test_hbonds_no_backbone_nh_at_chain_start():
+    """No backbone N-H is rebuilt from the C of another chain."""
+    from .datafiles import PDB_2MUS
+
+    coor = Coor(PDB_2MUS).select_atoms("not name H*")
+    model = coor.models[0]
+    first_uid = {}
+    for chain, uid in zip(model.get_chain_str(), model.get_uniqresid()):
+        first_uid.setdefault(chain, uid)
+    starts = set(first_uid.values())
+    for frame_bonds in analysis_hbonds(coor):
+        for hb in frame_bonds:
+            assert not (hb.donor_heavy_name == "N" and hb.donor_resid in starts)

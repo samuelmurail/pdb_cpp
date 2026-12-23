@@ -4,6 +4,7 @@
 """Helpers for downloading and loading structures from the RCSB PDB."""
 
 import os
+import re
 import tempfile
 import urllib.request
 from urllib.error import HTTPError, URLError
@@ -20,6 +21,9 @@ __all__ = [
 
 
 _RCSB_DOWNLOAD_BASE = "https://files.rcsb.org/download"
+_DOWNLOAD_TIMEOUT = 60  # seconds
+# Classic 4-character IDs and extended IDs such as "pdb_00001abc".
+_PDB_ID_PATTERN = re.compile(r"^[a-z0-9_]+$")
 _STRUCTURE_ALIASES = {
     "asymmetric_unit": "asymmetric_unit",
     "asym_unit": "asymmetric_unit",
@@ -45,6 +49,9 @@ def _normalize_pdb_id(pdb_id):
     pdb_id = str(pdb_id).strip().lower()
     if not pdb_id:
         raise ValueError("pdb_id must be a non-empty string")
+    if not _PDB_ID_PATTERN.match(pdb_id):
+        # Also prevents path traversal in the cache path and URL injection.
+        raise ValueError(f"Invalid PDB ID: {pdb_id!r}")
     return pdb_id
 
 
@@ -75,7 +82,22 @@ def _normalize_assembly_id(assembly_id):
 
 def _get_cache_dir(cache_dir=None):
     if cache_dir is None:
-        cache_dir = os.path.join(tempfile.gettempdir(), "pdb_cpp_cache", "rcsb")
+        # Per-user directory in the shared temp folder, so that another
+        # local user cannot pre-create (and control) the cache.
+        user_tag = str(os.getuid()) if hasattr(os, "getuid") else "user"
+        cache_dir = os.path.join(
+            tempfile.gettempdir(), f"pdb_cpp_cache_{user_tag}", "rcsb"
+        )
+        os.makedirs(cache_dir, mode=0o700, exist_ok=True)
+        if hasattr(os, "getuid"):
+            root = os.path.dirname(cache_dir)
+            for path in (root, cache_dir):
+                if os.stat(path).st_uid != os.getuid():
+                    raise PermissionError(
+                        f"Cache directory {path} is not owned by the current user; "
+                        "pass cache_dir explicitly."
+                    )
+        return cache_dir
     os.makedirs(cache_dir, mode=0o700, exist_ok=True)
     return cache_dir
 
@@ -173,16 +195,25 @@ def download_structure(
         assembly_id=assembly_id,
     )
     try:
-        with urllib.request.urlopen(url) as response:
+        with urllib.request.urlopen(url, timeout=_DOWNLOAD_TIMEOUT) as response:
             data = response.read()
-    except (HTTPError, URLError) as exc:
+    except (HTTPError, URLError, TimeoutError) as exc:
         details = f"assembly {assembly_id}" if structure == "biological_assembly" else structure
         raise ValueError(
             f"Failed to fetch {details} for PDB ID {pdb_id} from {url}"
         ) from exc
 
-    with open(local_path, "wb") as handle:
-        handle.write(data)
+    # Write atomically: an interrupted download must not leave a truncated
+    # file that later calls would treat as a valid cached structure.
+    fd, tmp_path = tempfile.mkstemp(dir=cache_dir, prefix=f".{local_name}.", suffix=".part")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.replace(tmp_path, local_path)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
     return local_path
 
 

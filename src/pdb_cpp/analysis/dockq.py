@@ -89,12 +89,14 @@ def _count_clashes(coor, rec_chains, lig_chains, clash_cutoff=2.0):
             frame=frame_index,
         )
         rec_close = close.select_atoms(
-            f"chain {rec_sel} and within {clash_cutoff} of chain {lig_sel}"
+            f"chain {rec_sel} and within {clash_cutoff} of chain {lig_sel}",
+            frame=frame_index,
         )
         count = 0
         for residue in np.unique(rec_close.uniq_resid):
             lig_close = close.select_atoms(
-                f"chain {lig_sel} and within {clash_cutoff} of residue {residue}"
+                f"chain {lig_sel} and within {clash_cutoff} of residue {residue}",
+                frame=frame_index,
             )
             count += len(np.unique(lig_close.uniq_resid))
         clashes_list.append(count)
@@ -103,10 +105,8 @@ def _count_clashes(coor, rec_chains, lig_chains, clash_cutoff=2.0):
 
 def _chain_names(coor):
     """Return flattened chain IDs from a Coor object."""
-    chains = []
-    for chain in coor.get_uniq_chain():
-        chains.append(chain[0] if isinstance(chain, (list, tuple)) else chain)
-    return chains
+    # get_uniq_chain() only keeps the first character of each chain ID.
+    return list(coor.get_uniq_chain_str())
 
 
 def _default_back_atom_for_chains(chains, coor=None):
@@ -131,6 +131,8 @@ def _common_chain_atoms(coor, native_coor, chain_1, chain_2, atom_names):
         chain_2=chain_2,
         back_names=atom_names,
         matrix_file="",
+        # DockQ only pairs identical residues of the sequence alignment.
+        identical_only=True,
     )
 
 
@@ -145,8 +147,10 @@ def _check_interface_viable(coor, native_coor, rec_m, lig_m, rec_n, lig_n, back_
     model_types = _model_chain_types or _get_chain_types(coor, [rec_m, lig_m])
     protein_back = "CA N C O"
     nucleic_back = "P O5' C5' C4' C3' O3'"
-    rec_back_list = nucleic_back if model_types[rec_m] in {"dna", "rna"} else protein_back
-    lig_back_list = nucleic_back if model_types[lig_m] in {"dna", "rna"} else protein_back
+    # A chain absent from the model (e.g. a wrong explicit chain_map) has no
+    # entry here; it then fails the backbone check below instead of raising.
+    rec_back_list = nucleic_back if model_types.get(rec_m) in {"dna", "rna"} else protein_back
+    lig_back_list = nucleic_back if model_types.get(lig_m) in {"dna", "rna"} else protein_back
     if _model_backbone_cache is not None:
         rec_ok = _model_backbone_cache.get(rec_m)
         lig_ok = _model_backbone_cache.get(lig_m)
@@ -417,7 +421,8 @@ def native_contact(
             frame=frame_index,
         )
         rec_interface = rec_lig_interface.select_atoms(
-            f"(chain {' '.join(rec_chains)} and within {cutoff} of chain {' '.join(lig_chains)})"
+            f"(chain {' '.join(rec_chains)} and within {cutoff} of chain {' '.join(lig_chains)})",
+            frame=frame_index,
         )
 
         model_rec_residue = np.unique(rec_interface.uniq_resid)
@@ -429,7 +434,8 @@ def native_contact(
         for residue in model_rec_residue:
             model_residue_common = residue_id_map.get(residue, residue)
             residue_lig = rec_lig_interface.select_atoms(
-                f"chain {' '.join(lig_chains)} and within {cutoff} of residue {residue}"
+                f"chain {' '.join(lig_chains)} and within {cutoff} of residue {residue}",
+                frame=frame_index,
             )
 
             for lig_residue in np.unique(residue_lig.uniq_resid):
@@ -472,6 +478,21 @@ def native_contact(
     return fnat_list, fnonnat_list
 
 
+def _shortest_chain(sequences):
+    """Chain with the fewest residues; on a tie, the last one in file order
+    (DockQ convention: the receptor comes first, the ligand second).
+
+    ``sequences`` must be in file order (as returned by ``get_aa_seq``), so the
+    choice does not depend on the platform.
+    """
+    chains = list(sequences)
+    best = min(
+        range(len(chains)),
+        key=lambda i: (len(sequences[chains[i]].replace("-", "")), -i),
+    )
+    return chains[best]
+
+
 def dockQ(
     coor,
     native_coor,
@@ -503,10 +524,12 @@ def dockQ(
     lig_chains : list[str], optional
         Model ligand chains. If ``None``, uses the shortest chain.
     native_rec_chains : list[str], optional
-        Native receptor chains. If ``None``, uses all chains except the
-        shortest chain (ligand).
+        Native receptor chains. If ``None``, uses the model receptor chains
+        when the native has them, otherwise all chains except the native
+        ligand chains.
     native_lig_chains : list[str], optional
-        Native ligand chains. If ``None``, uses the shortest chain.
+        Native ligand chains. If ``None``, uses the model ligand chains when
+        the native has them, otherwise the shortest native chain.
     back_atom : list[str], optional
         Backbone atom names used for alignment and RMSD calculations.
     peptide : bool, default=False
@@ -533,23 +556,30 @@ def dockQ(
     native_seq = native_coor.get_aa_seq()
 
     if lig_chains is None:
-        lig_chains = [
-            min(model_seq.items(), key=lambda x: len(x[1].replace("-", "")))[0]
-        ]
+        lig_chains = [_shortest_chain(model_seq)]
     logger.info("Model ligand chains : %s", " ".join(lig_chains))
     if rec_chains is None:
         rec_chains = [chain for chain in model_seq if chain not in lig_chains]
     logger.info("Model receptor chains : %s", " ".join(rec_chains))
 
+    # Native chains default to the model's chain IDs when the native has them,
+    # so that both structures compare the same chains; otherwise (different
+    # chain naming) fall back to the shortest-chain heuristic.
     if native_lig_chains is None:
-        native_lig_chains = [
-            min(native_seq.items(), key=lambda x: len(x[1].replace("-", "")))[0]
-        ]
+        if all(chain in native_seq for chain in lig_chains):
+            native_lig_chains = list(lig_chains)
+        else:
+            native_lig_chains = [_shortest_chain(native_seq)]
     logger.info("Native ligand chains : %s", " ".join(native_lig_chains))
     if native_rec_chains is None:
-        native_rec_chains = [
-            chain for chain in native_seq if chain not in native_lig_chains
-        ]
+        if native_lig_chains == list(lig_chains) and all(
+            chain in native_seq for chain in rec_chains
+        ):
+            native_rec_chains = list(rec_chains)
+        else:
+            native_rec_chains = [
+                chain for chain in native_seq if chain not in native_lig_chains
+            ]
 
     if back_atom is None:
         back_atom = _default_back_atom_for_chains(rec_chains + lig_chains, coor=coor)
@@ -596,6 +626,7 @@ def dockQ(
             chain_1=rec_chains,
             chain_2=native_rec_chains,
             back_names=rec_back_atom,
+            identical_only=True,
         )
     logger.info("Receptor RMSD: %.3f A", rmsd_prot_list[0])
     logger.info(
@@ -615,6 +646,7 @@ def dockQ(
             chain_2=native_lig_chains,
             back_names=lig_back_atom,
             matrix_file="",
+            identical_only=True,
         )
     lrmsd_list = rmsd(
         clean_coor, clean_native_coor, index_list=[lig_index, lig_native_index]
@@ -976,12 +1008,18 @@ def dockQ_multimer(
                         best_total = _score_map(initial_map)
                         best_map = initial_map if best_total >= 0 else None
                         logger.info("Identity mapping %s scores %.3f", initial_map, best_total)
-                    maps_list = [m for m in all_maps if m != initial_map]
+                    # Consume the candidate generator lazily: materialising all
+                    # n! permutations first would exhaust memory for large
+                    # homo-oligomers.
+                    maps_list = list(itertools.islice(
+                        (m for m in all_maps if m != initial_map),
+                        _MAX_PERMUTATIONS + 1,
+                    ))
                     if len(maps_list) > _MAX_PERMUTATIONS:
                         logger.warning(
-                            "Stopping chain-map search after %d permutations (found %d); "
+                            "Stopping chain-map search after %d permutations; "
                             "provide an explicit chain_map for an exhaustive search.",
-                            _MAX_PERMUTATIONS, len(maps_list),
+                            _MAX_PERMUTATIONS,
                         )
                         maps_list = maps_list[:_MAX_PERMUTATIONS]
                     if not maps_list:
@@ -993,10 +1031,10 @@ def dockQ_multimer(
                             best_map = cmap
                     return best_map, best_total
 
-                all_n2m = [
+                all_n2m = (
                     {v: k for k, v in m2n.items()}
                     for m2n in _gen_maps_inv(model_chains_list, set())
-                ]
+                )
                 best_map, _ = _find_best_map(all_n2m)
 
         else:
@@ -1085,12 +1123,18 @@ def dockQ_multimer(
                         best_total = _score_map(initial_map)
                         best_map = initial_map if best_total >= 0 else None
                         logger.info("Identity mapping %s scores %.3f", initial_map, best_total)
-                    maps_list = [m for m in all_maps if m != initial_map]
+                    # Consume the candidate generator lazily: materialising all
+                    # n! permutations first would exhaust memory for large
+                    # homo-oligomers.
+                    maps_list = list(itertools.islice(
+                        (m for m in all_maps if m != initial_map),
+                        _MAX_PERMUTATIONS + 1,
+                    ))
                     if len(maps_list) > _MAX_PERMUTATIONS:
                         logger.warning(
-                            "Stopping chain-map search after %d permutations (found %d); "
+                            "Stopping chain-map search after %d permutations; "
                             "provide an explicit chain_map for an exhaustive search.",
-                            _MAX_PERMUTATIONS, len(maps_list),
+                            _MAX_PERMUTATIONS,
                         )
                         maps_list = maps_list[:_MAX_PERMUTATIONS]
                     if not maps_list:
@@ -1102,7 +1146,7 @@ def dockQ_multimer(
                             best_map = cmap
                     return best_map, best_total
 
-                all_nat_maps = list(_gen_maps(native_chains_ordered, set()))
+                all_nat_maps = _gen_maps(native_chains_ordered, set())
                 best_map, _ = _find_best_map(all_nat_maps, initial_map=identity_map)
 
         if best_map is None:

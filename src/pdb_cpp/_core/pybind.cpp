@@ -111,23 +111,23 @@ PYBIND11_MODULE(core, m) {
         .def("get_Models", &Coor::get_Models)
         .def("get_all_Models", &Coor::get_all_Models)
         .def("model_size", &Coor::model_size)
-        // Per-atom getters for the active model.
-        .def("get_x",         static_cast<const std::vector<float> &(Coor::*)(size_t) const>(&Coor::get_x),         py::arg("frame") = 0)
-        .def("get_y",         static_cast<const std::vector<float> &(Coor::*)(size_t) const>(&Coor::get_y),         py::arg("frame") = 0)
-        .def("get_z",         static_cast<const std::vector<float> &(Coor::*)(size_t) const>(&Coor::get_z),         py::arg("frame") = 0)
-        .def("get_beta",      static_cast<const std::vector<float> &(Coor::*)(size_t) const>(&Coor::get_beta),      py::arg("frame") = 0)
-        .def("get_occ",       static_cast<const std::vector<float> &(Coor::*)(size_t) const>(&Coor::get_occ),       py::arg("frame") = 0)
-        .def("get_num",       static_cast<const std::vector<int> &(Coor::*)(size_t) const>(&Coor::get_num),         py::arg("frame") = 0)
-        .def("get_resid",     static_cast<const std::vector<int> &(Coor::*)(size_t) const>(&Coor::get_resid),       py::arg("frame") = 0)
-        .def("get_uniqresid", static_cast<const std::vector<int> &(Coor::*)(size_t) const>(&Coor::get_uniqresid),   py::arg("frame") = 0)
-        .def("get_name",      static_cast<const std::vector<std::array<char, 5>> &(Coor::*)(size_t) const>(&Coor::get_name),      py::arg("frame") = 0)
-        .def("get_resname",   static_cast<const std::vector<std::array<char, 5>> &(Coor::*)(size_t) const>(&Coor::get_resname),   py::arg("frame") = 0)
-        .def("get_elem",      static_cast<const std::vector<std::array<char, 5>> &(Coor::*)(size_t) const>(&Coor::get_elem),      py::arg("frame") = 0)
-        .def("get_chain",     static_cast<const std::vector<std::array<char, 2>> &(Coor::*)(size_t) const>(&Coor::get_chain),     py::arg("frame") = 0)
-        .def("get_chain_str", &Coor::get_chain_str, py::arg("frame") = 0)
-        .def("get_has_contact", &Coor::get_has_contact, py::arg("frame") = 0)
-        .def("get_alterloc",  static_cast<const std::vector<std::array<char, 2>> &(Coor::*)(size_t) const>(&Coor::get_alterloc),  py::arg("frame") = 0)
-        .def("get_insertres", static_cast<const std::vector<std::array<char, 2>> &(Coor::*)(size_t) const>(&Coor::get_insertres), py::arg("frame") = 0)
+        // Per-atom getters; frame=-1 (default) means the active model.
+        .def("get_x",         static_cast<const std::vector<float> &(Coor::*)(long) const>(&Coor::get_x),         py::arg("frame") = -1)
+        .def("get_y",         static_cast<const std::vector<float> &(Coor::*)(long) const>(&Coor::get_y),         py::arg("frame") = -1)
+        .def("get_z",         static_cast<const std::vector<float> &(Coor::*)(long) const>(&Coor::get_z),         py::arg("frame") = -1)
+        .def("get_beta",      static_cast<const std::vector<float> &(Coor::*)(long) const>(&Coor::get_beta),      py::arg("frame") = -1)
+        .def("get_occ",       static_cast<const std::vector<float> &(Coor::*)(long) const>(&Coor::get_occ),       py::arg("frame") = -1)
+        .def("get_num",       static_cast<const std::vector<int> &(Coor::*)(long) const>(&Coor::get_num),         py::arg("frame") = -1)
+        .def("get_resid",     static_cast<const std::vector<int> &(Coor::*)(long) const>(&Coor::get_resid),       py::arg("frame") = -1)
+        .def("get_uniqresid", static_cast<const std::vector<int> &(Coor::*)(long) const>(&Coor::get_uniqresid),   py::arg("frame") = -1)
+        .def("get_name",      static_cast<const std::vector<std::array<char, 5>> &(Coor::*)(long) const>(&Coor::get_name),      py::arg("frame") = -1)
+        .def("get_resname",   static_cast<const std::vector<std::array<char, 5>> &(Coor::*)(long) const>(&Coor::get_resname),   py::arg("frame") = -1)
+        .def("get_elem",      static_cast<const std::vector<std::array<char, 5>> &(Coor::*)(long) const>(&Coor::get_elem),      py::arg("frame") = -1)
+        .def("get_chain",     static_cast<const std::vector<std::array<char, 2>> &(Coor::*)(long) const>(&Coor::get_chain),     py::arg("frame") = -1)
+        .def("get_chain_str", &Coor::get_chain_str, py::arg("frame") = -1)
+        .def("get_has_contact", &Coor::get_has_contact, py::arg("frame") = -1)
+        .def("get_alterloc",  static_cast<const std::vector<std::array<char, 2>> &(Coor::*)(long) const>(&Coor::get_alterloc),  py::arg("frame") = -1)
+        .def("get_insertres", static_cast<const std::vector<std::array<char, 2>> &(Coor::*)(long) const>(&Coor::get_insertres), py::arg("frame") = -1)
         // Per-atom setters for the active model; these mutate the underlying storage.
         .def("set_x",         &Coor::set_x)
         .def("set_y",         &Coor::set_y)
@@ -330,14 +330,16 @@ ndarray, shape (N-3,)
            const std::vector<std::string> &chain_1,
            const std::vector<std::string> &chain_2,
            const std::vector<std::string> &back_names,
-           const std::string &matrix_file) {
+           const std::string &matrix_file,
+           bool identical_only) {
             return get_common_atoms(
                 coor_1,
                 coor_2,
                 chain_1,
                 chain_2,
                 back_names,
-                resolve_matrix_file(matrix_file)
+                resolve_matrix_file(matrix_file),
+                identical_only
             );
         },
         py::arg("coor_1"),
@@ -346,6 +348,7 @@ ndarray, shape (N-3,)
         py::arg("chain_2") = std::vector<std::string>{"A"},
         py::arg("back_names") = std::vector<std::string>{"C", "N", "O", "CA"},
         py::arg("matrix_file") = "",
+        py::arg("identical_only") = false,
         "Get common atoms between two Coor objects based on sequence alignment");
 
     // Bind the coor_align function
@@ -399,7 +402,8 @@ ndarray, shape (N-3,)
            const std::vector<std::string> &chain_2,
            const std::vector<std::string> &back_names,
            const std::string &matrix_file,
-           int frame_ref) {
+           int frame_ref,
+           bool identical_only) {
             return align_seq_based(
                 coor_1,
                 coor_2,
@@ -407,7 +411,8 @@ ndarray, shape (N-3,)
                 chain_2,
                 back_names,
                 resolve_matrix_file(matrix_file),
-                frame_ref
+                frame_ref,
+                identical_only
             );
         },
         py::arg("coor_1"),
@@ -417,7 +422,9 @@ ndarray, shape (N-3,)
         py::arg("back_names") = std::vector<std::string>{"C", "N", "O", "CA"},
         py::arg("matrix_file") = "",
         py::arg("frame_ref") = 0,
-        "Align two coordinate structures using sequence based alignment");
+        py::arg("identical_only") = false,
+        "Align two coordinate structures using sequence based alignment; "
+        "with identical_only=True only identical aligned residues are used");
 
     m.def("align_index_based",
         [](Coor &coor_1,
@@ -553,6 +560,21 @@ list[HBond]
         .def("get_pdb_crystal_pack", &CrystalPack::get_pdb_crystal_pack,
             "Generate a PDB CRYST1 record string from the stored crystallographic data")
         .def("clear", &CrystalPack::clear,
-            "Clear all crystallographic data");
+            "Clear all crystallographic data")
+        .def("set_cell", &CrystalPack::set_cell,
+            py::arg("a"), py::arg("b"), py::arg("c"),
+            py::arg("alpha"), py::arg("beta"), py::arg("gamma"),
+            py::arg("space_group") = "P 1", py::arg("z") = 1,
+            "Set the unit cell (lengths in Angstrom, angles in degrees)")
+        .def("has_cell", &CrystalPack::has_cell,
+            "True when a complete unit cell is stored")
+        .def_property_readonly("a", &CrystalPack::a)
+        .def_property_readonly("b", &CrystalPack::b)
+        .def_property_readonly("c", &CrystalPack::c)
+        .def_property_readonly("alpha", &CrystalPack::alpha)
+        .def_property_readonly("beta", &CrystalPack::beta)
+        .def_property_readonly("gamma", &CrystalPack::gamma)
+        .def_property_readonly("z", &CrystalPack::z)
+        .def_property_readonly("space_group", &CrystalPack::space_group);
 
 }

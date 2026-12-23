@@ -79,10 +79,12 @@ def print_align_seq(seq_1, seq_2, line_len=80):
             sim_seq += "*"
             continue
         elif seq_1[i] != "-" and seq_2[i] != "-":
-            if (seq_1[i], seq_2[i]) in BLOSUM62:
-                mut_score = BLOSUM62[seq_1[i], seq_2[i]]
-            else:
-                mut_score = BLOSUM62[seq_2[i], seq_1[i]]
+            # Residues missing from BLOSUM62 (e.g. U) or lowercase D-residues
+            # must not raise; unknown pairs count as not similar.
+            res_1, res_2 = seq_1[i].upper(), seq_2[i].upper()
+            mut_score = BLOSUM62.get(
+                (res_1, res_2), BLOSUM62.get((res_2, res_1), -1)
+            )
             if mut_score >= 0:
                 sim_seq += "|"
                 continue
@@ -105,11 +107,14 @@ def print_align_seq(seq_1, seq_2, line_len=80):
     len_1 = len(seq_1.replace("-", ""))
     len_2 = len(seq_2.replace("-", ""))
 
-    print(f"Identity seq1: {identity / len_1 * 100:.2f}%")
-    print(f"Identity seq2: {identity / len_2 * 100:.2f}%")
+    def _percent(count, length):
+        return count / length * 100 if length else 0.0
 
-    print(f"Similarity seq1: {similarity / len_1 * 100:.2f}%")
-    print(f"Similarity seq2: {similarity / len_2 * 100:.2f}%")
+    print(f"Identity seq1: {_percent(identity, len_1):.2f}%")
+    print(f"Identity seq2: {_percent(identity, len_2):.2f}%")
+
+    print(f"Similarity seq1: {_percent(similarity, len_1):.2f}%")
+    print(f"Similarity seq2: {_percent(similarity, len_2):.2f}%")
 
     return
 

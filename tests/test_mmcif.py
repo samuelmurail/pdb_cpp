@@ -298,7 +298,7 @@ def test_mmcif_quoted_atom_names(tmp_path):
         "_atom_site.Cartn_z\n_atom_site.occupancy\n_atom_site.B_iso_or_equiv\n"
         "_atom_site.pdbx_formal_charge\n_atom_site.auth_seq_id\n_atom_site.auth_comp_id\n"
         "_atom_site.auth_asym_id\n_atom_site.auth_atom_id\n_atom_site.pdbx_PDB_model_num\n"
-        "ATOM 1 O \"O5'\" . A A A 1 1 ? 0 0 0 1 20 ? 1 A A \"O5'\" 1\n"
+        "ATOM 1 O \"O5'\" . A A 1 1 ? 0 0 0 1 20 ? 1 A A \"O5'\" 1\n"
         "#\n",
         encoding="utf-8",
     )
@@ -306,9 +306,9 @@ def test_mmcif_quoted_atom_names(tmp_path):
     # Should successfully read the quoted atom name
     coor = Coor(str(cif_path))
     # Note: may read 0 or 1 atoms depending on parser validation; the key test is the roundtrip
-    if coor.len > 0:
-        name = "".join(coor.models[0].name[0]).rstrip("\x00")
-        assert name == "O5'", f"Expected 'O5'', got '{name}'"
+    assert coor.len == 1
+    name = "".join(coor.models[0].name[0]).rstrip("\x00")
+    assert name == "O5'", f"Expected 'O5'', got '{name}'"
 
 
 def test_mmcif_tokenizer_with_hash_comment(tmp_path):
@@ -354,12 +354,82 @@ def test_mmcif_rna_atom_names_with_spaces(tmp_path):
         "_atom_site.Cartn_z\n_atom_site.occupancy\n_atom_site.B_iso_or_equiv\n"
         "_atom_site.pdbx_formal_charge\n_atom_site.auth_seq_id\n_atom_site.auth_comp_id\n"
         "_atom_site.auth_asym_id\n_atom_site.auth_atom_id\n_atom_site.pdbx_PDB_model_num\n"
-        "ATOM 1 C \"CA \" . ALA A A 1 1 ? 0 0 0 1 20 ? 1 ALA A \"CA \" 1\n#\n",
+        "ATOM 1 C \"CA \" . ALA A 1 1 ? 0 0 0 1 20 ? 1 ALA A \"CA \" 1\n#\n",
         encoding="utf-8",
     )
     
     coor = Coor(str(cif_path))
-    if coor.len > 0:
-        name = "".join(coor.models[0].name[0]).rstrip("\x00")
-        # The space-padded name should be preserved
-        assert name == "CA ", f"Expected 'CA ' with trailing space, got '{name}'"
+    assert coor.len == 1
+    name = "".join(coor.models[0].name[0]).rstrip("\x00")
+    # The space-padded name should be preserved
+    assert name == "CA ", f"Expected 'CA ' with trailing space, got '{name}'"
+
+
+_ATOM_SITE_COLUMNS = [
+    "group_PDB", "id", "type_symbol", "label_atom_id", "label_alt_id",
+    "label_comp_id", "label_asym_id", "label_entity_id", "label_seq_id",
+    "pdbx_PDB_ins_code", "Cartn_x", "Cartn_y", "Cartn_z", "occupancy",
+    "B_iso_or_equiv", "pdbx_formal_charge", "auth_seq_id", "auth_comp_id",
+    "auth_asym_id", "auth_atom_id", "pdbx_PDB_model_num",
+]
+
+
+def _atom_site_loop(data_lines):
+    header = "".join(f"_atom_site.{name}\n" for name in _ATOM_SITE_COLUMNS)
+    return "data_test\n#\nloop_\n" + header + "".join(data_lines) + "#\n"
+
+
+def test_mmcif_single_atom_key_value_atom_site(tmp_path):
+    """A one-row category is written as key/value pairs, not as a loop_."""
+    values = ["HETATM", "1", "ZN", "ZN", ".", "ZN", "B", "2", ".", "?",
+              "1.5", "-2.25", "3.0", "0.75", "30.0", "2", "301", "ZN", "A", "ZN", "1"]
+    text = "data_test\n#\n" + "".join(
+        f"_atom_site.{name:<20s} {value}\n" for name, value in zip(_ATOM_SITE_COLUMNS, values)
+    ) + "#\n"
+    path = tmp_path / "single_atom.cif"
+    path.write_text(text)
+
+    coor = Coor(str(path))
+    assert coor.len == 1
+    assert coor.name_str == ["ZN"]
+    assert coor.resname_str == ["ZN"]
+    assert coor.chain_str == ["B"]  # chains come from label_asym_id
+    assert list(coor.resid) == [301]
+    assert coor.x[0] == pytest.approx(1.5)
+    assert coor.y[0] == pytest.approx(-2.25)
+    assert coor.occ[0] == pytest.approx(0.75)
+
+
+def test_mmcif_rows_sharing_and_spanning_lines(tmp_path):
+    """CIF allows several rows on one line and rows split over lines."""
+    row1 = "ATOM 1 C CA . ALA A 1 1 ? 0 0 0 1 20 ? 1 ALA A CA 1"
+    row2 = "ATOM 2 C CB . ALA A 1 1 ? 1 0 0 1 20 ? 1 ALA A CB 1"
+    row3 = "ATOM 3 N N . GLY A 1 2 ? 2 0 0 1 20 ? 2 GLY A N 1"
+    first, second = row3.split(" 20 ")
+    path = tmp_path / "rows.cif"
+    path.write_text(_atom_site_loop([f"{row1} {row2}\n", f"{first}\n", f"20 {second}\n"]))
+
+    coor = Coor(str(path))
+    assert coor.name_str == ["CA", "CB", "N"]
+    assert coor.resname_str == ["ALA", "ALA", "GLY"]
+
+
+def test_mmcif_hash_and_quotes_inside_values(tmp_path):
+    """'#' only starts a comment at a token start, and a quote closes a value
+    only when followed by whitespace (CIF 1.1)."""
+    row = "ATOM 1 N 'N1'A' . A#B A 1 1 ? 0 0 0 1 20 ? 1 A#B A 'N1'A' 1 # comment\n"
+    path = tmp_path / "quotes.cif"
+    path.write_text(_atom_site_loop([row]))
+
+    coor = Coor(str(path))
+    assert coor.len == 1
+    assert coor.name_str == ["N1'A"]
+    assert coor.resname_str == ["A#B"]
+
+    # The writer picks a delimiter the value does not contain, so the file
+    # reads back unchanged.
+    out = tmp_path / "quotes_out.cif"
+    assert coor.write(str(out))
+    again = Coor(str(out))
+    assert again.name_str == ["N1'A"]
+    assert again.resname_str == ["A#B"]

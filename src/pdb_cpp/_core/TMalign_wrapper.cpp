@@ -112,7 +112,6 @@ vector<vector<string>> build_pdb_lines_from_coor(
     const Model model = coor.get_Models(static_cast<int>(coor.get_active_model()));
     const auto &names = model.get_name();
     const auto &resnames = model.get_resname();
-    const auto &chains = model.get_chain();
     const auto &resids = model.get_resid();
     const auto &insertres = model.get_insertres();
     const auto &xs = model.get_x();
@@ -128,7 +127,7 @@ vector<vector<string>> build_pdb_lines_from_coor(
     {
         if (fields[index]) continue; // skip HETATM, matching het_opt=0
 
-        const string chain_id = array_to_string(chains[index]);
+        const string chain_id = model.get_chain_id(index);
         if (!chain_is_requested(chain_id, chain2parse)) continue;
 
         const char altloc = alterlocs[index][0];
@@ -693,6 +692,10 @@ TMalignResult mmalign_from_files(
     double total_score = enhanced_greedy_search(TMave_mat, assign1_list,
         assign2_list, chain1_num, chain2_num);
     if (total_score <= 0) {
+        delete [] assign1_list;
+        delete [] assign2_list;
+        DeleteArray(&TMave_mat, chain1_num);
+        DeleteArray(&ut_mat, chain1_num * chain2_num);
         throw std::runtime_error("No assignable chain mapping found");
     }
 
@@ -819,19 +822,28 @@ TMalignResult mmalign_from_files(
         }
     }
 
-    TMalignResult result = mmalign_collect_result(
-        xa_vec, ya_vec, seqx_vec, seqy_vec, secx_vec, secy_vec,
-        mol_vec1, mol_vec2, xlen_vec, ylen_vec, len_aa, len_na,
-        chain1_num, chain2_num, seqxA_mat, seqyA_mat,
-        assign1_list, assign2_list, sequence, d0_scale, fast_opt, false);
+    auto release = [&]() {
+        delete [] assign1_list;
+        delete [] assign2_list;
+        DeleteArray(&TMave_mat, chain1_num);
+        DeleteArray(&ut_mat, chain1_num * chain2_num);
+        delete [] assign1_init;
+        delete [] assign2_init;
+        DeleteArray(&TMave_init, chain1_num);
+    };
 
-    delete [] assign1_list;
-    delete [] assign2_list;
-    DeleteArray(&TMave_mat, chain1_num);
-    DeleteArray(&ut_mat, chain1_num * chain2_num);
-    delete [] assign1_init;
-    delete [] assign2_init;
-    DeleteArray(&TMave_init, chain1_num);
+    TMalignResult result;
+    try {
+        result = mmalign_collect_result(
+            xa_vec, ya_vec, seqx_vec, seqy_vec, secx_vec, secy_vec,
+            mol_vec1, mol_vec2, xlen_vec, ylen_vec, len_aa, len_na,
+            chain1_num, chain2_num, seqxA_mat, seqyA_mat,
+            assign1_list, assign2_list, sequence, d0_scale, fast_opt, false);
+    } catch (...) {
+        release();
+        throw;
+    }
+    release();
 
     return result;
 }
@@ -1066,6 +1078,10 @@ TMalignResult mmalign_from_coor(
     double total_score = enhanced_greedy_search(TMave_mat, assign1_list,
         assign2_list, chain1_num, chain2_num);
     if (total_score <= 0) {
+        delete [] assign1_list;
+        delete [] assign2_list;
+        DeleteArray(&TMave_mat, chain1_num);
+        DeleteArray(&ut_mat, chain1_num * chain2_num);
         throw std::runtime_error("No assignable chain mapping found");
     }
 
@@ -1192,19 +1208,28 @@ TMalignResult mmalign_from_coor(
         }
     }
 
-    TMalignResult result = mmalign_collect_result(
-        xa_vec, ya_vec, seqx_vec, seqy_vec, secx_vec, secy_vec,
-        mol_vec1, mol_vec2, xlen_vec, ylen_vec, len_aa, len_na,
-        chain1_num, chain2_num, seqxA_mat, seqyA_mat,
-        assign1_list, assign2_list, sequence, 0.0, fast_opt, include_transform);
+    auto release = [&]() {
+        delete[] assign1_list;
+        delete[] assign2_list;
+        DeleteArray(&TMave_mat, chain1_num);
+        DeleteArray(&ut_mat, chain1_num * chain2_num);
+        delete[] assign1_init;
+        delete[] assign2_init;
+        DeleteArray(&TMave_init, chain1_num);
+    };
 
-    delete[] assign1_list;
-    delete[] assign2_list;
-    DeleteArray(&TMave_mat, chain1_num);
-    DeleteArray(&ut_mat, chain1_num * chain2_num);
-    delete[] assign1_init;
-    delete[] assign2_init;
-    DeleteArray(&TMave_init, chain1_num);
+    TMalignResult result;
+    try {
+        result = mmalign_collect_result(
+            xa_vec, ya_vec, seqx_vec, seqy_vec, secx_vec, secy_vec,
+            mol_vec1, mol_vec2, xlen_vec, ylen_vec, len_aa, len_na,
+            chain1_num, chain2_num, seqxA_mat, seqyA_mat,
+            assign1_list, assign2_list, sequence, 0.0, fast_opt, include_transform);
+    } catch (...) {
+        release();
+        throw;
+    }
+    release();
 
     return result;
 }
@@ -1334,23 +1359,26 @@ TMalignResult tmalign_CA(
         ya[i][2] = static_cast<double>(z2[idx]);
     }
 
-    // Dummy sequence and secondary structure strings –
-    // TM-align uses them mainly for heuristics; coordinates drive the fit.
+    // Real one-letter sequences and secondary structure (as in the
+    // chain-based path): TM-align uses them for its initial alignments and
+    // for the reported identity / aligned sequences.
     char *seqx = new char[xlen + 1];
     char *seqy = new char[ylen + 1];
     char *secx = new char[xlen + 1];
     char *secy = new char[ylen + 1];
 
+    const auto &resnames_1 = model_1.get_resname();
+    const auto &resnames_2 = model_2.get_resname();
     for (size_t i = 0; i < xlen; ++i)
     {
-        seqx[i] = 'A';
-        secx[i] = 'C';
+        seqx[i] = AAmap(padded_resname(resnames_1[index_1[i]]));
     }
     for (size_t i = 0; i < ylen; ++i)
     {
-        seqy[i] = 'A';
-        secy[i] = 'C';
+        seqy[i] = AAmap(padded_resname(resnames_2[index_2[i]]));
     }
+    make_sec(xa, static_cast<int>(xlen), secx);
+    make_sec(ya, static_cast<int>(ylen), secy);
 
     seqx[xlen] = '\0';
     seqy[ylen] = '\0';

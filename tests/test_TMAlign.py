@@ -237,3 +237,23 @@ def test_secondary_structure_gaps_at_chain_ends_and_decreasing_numbers(tmp_path)
         {"AA": "C-CC---C"}
     ]
     assert len(coor.get_aa_seq()["AA"]) == len("C-CC---C")
+
+
+@pytest.mark.parametrize(
+    "file_1, file_2, chain_1, chain_2",
+    [(PDB_2RRI, PDB_1Y0M, "A", "A"), (PDB_1Y0M, PDB_1UBD, "A", "C")],
+)
+def test_tmalign_ca_mode_matches_chain_mode_for_single_chains(file_1, file_2, chain_1, chain_2):
+    """mm=0 must give TM-align real sequences/secondary structure, like mm=1."""
+    coor_1 = Coor(file_1)
+    coor_2 = Coor(file_2)
+    ca = tmalign_ca(coor_1, coor_2, chain_1=[chain_1], chain_2=[chain_2], mm=0)
+    ref = tmalign_ca(coor_1, coor_2, chain_1=[chain_1], chain_2=[chain_2], mm=1)
+
+    assert ca.TM1 == pytest.approx(ref.TM1, abs=1e-6)
+    assert ca.TM2 == pytest.approx(ref.TM2, abs=1e-6)
+    assert ca.rmsd == pytest.approx(ref.rmsd, abs=1e-6)
+    assert ca.L_ali == ref.L_ali
+    assert ca.Liden == ref.Liden
+    assert ca.seqxA == ref.seqxA
+    assert ca.seqyA == ref.seqyA

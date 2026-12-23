@@ -61,7 +61,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--n-cpu",
         type=int,
         default=1,
-        help="Number of CPUs passed to analysis.dockQ_multimer()",
+        help="Number of CPUs (accepted for compatibility; currently has no effect)",
     )
     parser.add_argument(
         "--peptide",
@@ -136,10 +136,10 @@ def _print_report(result: dict, model_path: str, native_path: str) -> None:
         print("GlobalDockQ: NA")
 
     print("")
-    print("native_if	model_if	DockQ	Fnat	Fnonnat	    	iRMSD	rRMSD	clashes")
+    print("native_if\tmodel_if\tDockQ\tFnat\tFnonnat\tLRMSD\tiRMSD\trRMSD\tclashes")
     for (native_chain_1, native_chain_2), iface_result in result["interfaces"].items():
         if iface_result is None:
-            print(f"{native_chain_1}-{native_chain_2}	NA	NA	NA	NA	NA	NA	NA	NA")
+            print(f"{native_chain_1}-{native_chain_2}" + "\tNA" * 8)
             continue
 
         model_if = f"{iface_result['model_rec_chain']}-{iface_result['model_lig_chain']}"

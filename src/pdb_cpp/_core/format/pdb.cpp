@@ -54,7 +54,44 @@ string format_atom_name(const string& raw_name, const string& raw_elem) {
     if (atom_name.size() >= 4) {
         return atom_name.substr(0, 4);
     }
+    // Columns 13-14 hold the right-justified element symbol: names of
+    // two-letter elements (FE, ZN, CL1, ...) start in column 13, the others
+    // in column 14.
+    const string elem = trim_copy(raw_elem);
+    bool two_letter_element = false;
+    if (elem.size() == 2 && atom_name.size() >= 2) {
+        two_letter_element =
+            toupper(static_cast<unsigned char>(atom_name[0])) == toupper(static_cast<unsigned char>(elem[0])) &&
+            toupper(static_cast<unsigned char>(atom_name[1])) == toupper(static_cast<unsigned char>(elem[1]));
+    }
+    if (two_letter_element) {
+        return atom_name + string(4 - atom_name.size(), ' ');
+    }
     return string(" ") + atom_name + string(3 - atom_name.size(), ' ');
+}
+
+// Fixed-point value in exactly `width` columns; throws instead of silently
+// widening the field (which would shift every following column).
+string format_fixed_field(double value, int width, int precision, const char* field_name) {
+    ostringstream field;
+    field << setw(width) << fixed << setprecision(precision) << value;
+    string out = field.str();
+    if (out.size() > static_cast<size_t>(width)) {
+        throw runtime_error(string("PDB output: ") + field_name + " value " + out +
+                            " does not fit in " + to_string(width) +
+                            " columns; use mmCIF output instead");
+    }
+    return out;
+}
+
+string encode_hy36_field(int width, int value, const char* field_name) {
+    try {
+        return hy36encode(width, value);
+    } catch (const invalid_argument&) {
+        throw runtime_error(string("PDB output: ") + field_name + " " + to_string(value) +
+                            " cannot be encoded in " + to_string(width) +
+                            " columns; use mmCIF output instead");
+    }
 }
 
 string safe_field(const string& line, size_t start, size_t count) {
@@ -106,6 +143,7 @@ Coor PDB_parse(const string& filename) {
     int uniq_resid = -1; // Unique residue ID, will be incremented for each new residue
     int old_resid = -99999999;
     char old_insert_res = ' ';
+    char old_chain = '\0';
 
     size_t array_i = 0;
 
@@ -125,11 +163,13 @@ Coor PDB_parse(const string& filename) {
             }
             name_array[array_i] = '\0';
             array<char, 2> alterloc = {safe_char(line, 16), '\0'};
-            const string resname_field = safe_field(line, 17, 3);
+            // Residue name: columns 18-20, extended to column 21 for
+            // 4-character names (CHARMM/GROMACS style, e.g. TIP3, POPC).
+            const string resname_field = safe_field(line, 17, 4);
             array<char, 5> resname_array{};
             // Residue names use the same fixed-width packing as atom names.
             array_i = 0;
-            for (size_t i = 0; i < 3; ++i) {
+            for (size_t i = 0; i < 4; ++i) {
                 if (resname_field[i] != ' ') {
                     resname_array[array_i] = resname_field[i];
                     ++array_i;
@@ -139,10 +179,14 @@ Coor PDB_parse(const string& filename) {
             array<char, 2> chain_array = {safe_char(line, 21), '\0'};
             int res_id            = hy36decode(4, safe_field(line, 22, 4));
             char insert_res_char = safe_char(line, 26);
-            if (res_id != old_resid || insert_res_char != old_insert_res) {
+            // A new residue starts when the residue number, insertion code
+            // or chain changes (chains may reuse the same residue number).
+            if (res_id != old_resid || insert_res_char != old_insert_res ||
+                chain_array[0] != old_chain) {
                 ++uniq_resid;
                 old_resid = res_id;
                 old_insert_res = insert_res_char;
+                old_chain = chain_array[0];
             }
             array<char, 2> insertres = {insert_res_char, '\0'};
             float x = parse_float_field(line, 30, 8, 0.0f);
@@ -182,6 +226,7 @@ Coor PDB_parse(const string& filename) {
             model.clear();
             uniq_resid = -1;
             old_resid = -99999999;
+            old_chain = '\0';
         } else if (line.compare(0, 6, "CONECT") == 0) {
             int atom_index = 0;
             bool have_atom = false;
@@ -231,23 +276,23 @@ string get_pdb_string(const Coor& coor) {
                 throw runtime_error("PDB output supports only one-character chain IDs; use mmCIF output for chain '" + chain_id + "'");
             }
             string field = model.get_field()[i] ? "HETATM" : "ATOM  ";
-            string serial = hy36encode(5, model.get_num()[i]);
-            string resid = hy36encode(4, model.get_resid()[i]);
+            string serial = encode_hy36_field(5, model.get_num()[i], "atom serial number");
+            string resid = encode_hy36_field(4, model.get_resid()[i], "residue number");
             string atom_name = format_atom_name(model.get_name()[i].data(), model.get_elem()[i].data());
             oss << field
                 << serial << " "
                 << atom_name
                 << setw(1) << model.get_alterloc()[i].data()
-                << setw(3) << model.get_resname()[i].data() << " "
+                << format_resname(model.get_resname()[i].data())
                 << setw(1) << (chain_id.empty() ? " " : chain_id)
                 << resid
                 << setw(1) << model.get_insertres()[i].data() << "   "
-                << setw(8) << fixed << setprecision(3) << model.get_x()[i]
-                << setw(8) << fixed << setprecision(3) << model.get_y()[i]
-                << setw(8) << fixed << setprecision(3) << model.get_z()[i]
-                << setw(6) << fixed << setprecision(2) << model.get_occ()[i]
-                << setw(6) << fixed << setprecision(2) << model.get_beta()[i] << "          "
-                << model.get_elem()[i].data()
+                << format_fixed_field(model.get_x()[i], 8, 3, "x coordinate")
+                << format_fixed_field(model.get_y()[i], 8, 3, "y coordinate")
+                << format_fixed_field(model.get_z()[i], 8, 3, "z coordinate")
+                << format_fixed_field(model.get_occ()[i], 6, 2, "occupancy")
+                << format_fixed_field(model.get_beta()[i], 6, 2, "B-factor") << "          "
+                << right << setw(2) << trim_copy(model.get_elem()[i].data())
                 << "\n";
         }
         oss << "ENDMDL\n";

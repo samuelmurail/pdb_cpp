@@ -79,17 +79,17 @@ string quote_cif_value(const string &value) {
         return value;
     }
     
-    // Use double quotes; escape any internal double quotes by doubling them
-    string quoted = "\"";
-    for (char ch : value) {
-        if (ch == '"') {
-            quoted += "\"\"";
-        } else {
-            quoted += ch;
-        }
+    // CIF 1.1 has no escape sequence: a quoted value ends at its delimiter
+    // followed by whitespace, so use a delimiter that the value does not
+    // contain (e.g. "O5'" for primed nucleic-acid atom names).
+    if (value.find('"') == string::npos) {
+        return "\"" + value + "\"";
     }
-    quoted += "\"";
-    return quoted;
+    if (value.find('\'') == string::npos) {
+        return "'" + value + "'";
+    }
+    // Both kinds present: still valid as long as no '"' is followed by a blank.
+    return "\"" + value + "\"";
 }
 
 vector<string> split_tokens(const string &line) {
@@ -101,24 +101,22 @@ vector<string> split_tokens(const string &line) {
     for (size_t i = 0; i < line.size(); ++i) {
         char ch = line[i];
         
-        // Stop at inline comments when not inside quotes.
-        if (!in_quote && ch == '#') {
+        // A comment starts with '#' at the beginning of a token only
+        // (e.g. a value such as "C#1" is not cut).
+        if (!in_quote && ch == '#' && token.empty()) {
             break;
         }
-        
+
         if (in_quote) {
-            if (ch == quote_char) {
-                // Check if this is an escaped quote (doubled)
-                if (i + 1 < line.size() && line[i + 1] == quote_char) {
-                    // Escaped quote: add one quote to token and skip the second one
-                    token += quote_char;
-                    ++i;
-                } else {
-                    // End of quoted token
-                    in_quote = false;
-                    tokens.push_back(token);
-                    token.clear();
-                }
+            // CIF 1.1: the closing delimiter must be followed by whitespace or
+            // the end of the line; otherwise it is part of the value
+            // (e.g. 'N1'A' is the value N1'A).
+            const bool at_end = (i + 1 >= line.size()) ||
+                                isspace(static_cast<unsigned char>(line[i + 1]));
+            if (ch == quote_char && at_end) {
+                in_quote = false;
+                tokens.push_back(token);
+                token.clear();
             } else {
                 token += ch;
             }
@@ -153,6 +151,19 @@ struct LoopTable {
     vector<string> col_names;
     vector<vector<string>> rows;
 };
+
+// Move every complete row from `pending` into the table. CIF allows several
+// rows on one line as well as rows spanning several lines.
+void flush_rows(LoopTable &table, vector<string> &pending) {
+    const size_t ncol = table.col_names.size();
+    if (ncol == 0) return;
+    size_t start = 0;
+    while (pending.size() - start >= ncol) {
+        table.rows.emplace_back(pending.begin() + start, pending.begin() + start + ncol);
+        start += ncol;
+    }
+    pending.erase(pending.begin(), pending.begin() + start);
+}
 
 LoopTable parse_loop_for_prefix(const vector<string> &lines, const string &prefix) {
     LoopTable table;
@@ -225,10 +236,7 @@ LoopTable parse_loop_for_prefix(const vector<string> &lines, const string &prefi
                     in_multiline = false;
                     pending.push_back(multiline_value);
                     multiline_value.clear();
-                    if (pending.size() == table.col_names.size()) {
-                        table.rows.push_back(pending);
-                        pending.clear();
-                    }
+                    flush_rows(table, pending);
                     continue;
                 }
                 multiline_value += line + "\n";
@@ -252,16 +260,86 @@ LoopTable parse_loop_for_prefix(const vector<string> &lines, const string &prefi
                 continue;
             }
             pending.insert(pending.end(), tokens.begin(), tokens.end());
-            if (pending.size() == table.col_names.size()) {
-                table.rows.push_back(pending);
-                pending.clear();
-            }
+            flush_rows(table, pending);
         }
 
         return table;
     }
 
     return table;
+}
+
+// One-row table from a category written as key/value pairs instead of a
+// loop_ (what mmCIF writers do when a category has a single row: one atom,
+// one assembly operator, ...). Values may sit on the next line or in a
+// ';' text field.
+LoopTable parse_key_value_category(const vector<string> &lines, const string &prefix) {
+    LoopTable table;
+    vector<string> row;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        string line = lines[i];
+        if (!line.empty() && line.back() == '\n') {
+            line.pop_back();
+        }
+        if (!starts_with(line, prefix)) {
+            continue;
+        }
+        vector<string> tokens = split_tokens(line);
+        if (tokens.empty()) {
+            continue;
+        }
+        string value;
+        bool found = tokens.size() >= 2;
+        if (found) {
+            value = tokens[1];
+        } else if (i + 1 < lines.size()) {
+            string next = lines[i + 1];
+            if (!next.empty() && next.back() == '\n') {
+                next.pop_back();
+            }
+            if (starts_with(next, ";")) {
+                value = next.substr(1) + "\n";
+                size_t j = i + 2;
+                for (; j < lines.size(); ++j) {
+                    string text = lines[j];
+                    if (!text.empty() && text.back() == '\n') {
+                        text.pop_back();
+                    }
+                    if (starts_with(text, ";")) {
+                        break;
+                    }
+                    value += text + "\n";
+                }
+                found = true;
+                i = j;
+            } else if (!starts_with(next, "_") && !starts_with(next, "loop_")) {
+                vector<string> next_tokens = split_tokens(next);
+                if (!next_tokens.empty()) {
+                    value = next_tokens[0];
+                    found = true;
+                    i += 1;
+                }
+            }
+        }
+        if (!found) {
+            continue;
+        }
+        table.col_names.push_back(tokens[0].substr(prefix.size()));
+        row.push_back(value);
+    }
+    if (!table.col_names.empty()) {
+        table.rows.push_back(row);
+    }
+    return table;
+}
+
+// A category as a table, whether it is written as a loop_ or as key/value pairs.
+LoopTable parse_category(const vector<string> &lines, const string &prefix) {
+    LoopTable table = parse_loop_for_prefix(lines, prefix);
+    if (!table.col_names.empty()) {
+        return table;
+    }
+    return parse_key_value_category(lines, prefix);
 }
 
 unordered_map<string, string> parse_single_value_category(const vector<string> &lines, const string &prefix) {
@@ -358,14 +436,14 @@ Coor MMCIF_parse(const string &filename) {
         lines.push_back(line + "\n");
     }
 
-    LoopTable atom_site = parse_loop_for_prefix(lines, "_atom_site.");
+    LoopTable atom_site = parse_category(lines, "_atom_site.");
     if (atom_site.col_names.empty()) {
         return coor;
     }
 
     unordered_map<string, bool> contact_by_atom;
     if (has_contact_category) {
-        LoopTable annotations = parse_loop_for_prefix(lines, "_pdbx_pdb_cpp_atom_annotation.");
+        LoopTable annotations = parse_category(lines, "_pdbx_pdb_cpp_atom_annotation.");
         unordered_map<string, size_t> annotation_index;
         for (size_t i = 0; i < annotations.col_names.size(); ++i) {
             annotation_index[annotations.col_names[i]] = i;
@@ -403,6 +481,8 @@ Coor MMCIF_parse(const string &filename) {
     int uniq_resid = -1;
     int old_resid = -99999999;
     string old_chain;
+    string old_chain_label;
+    string old_insert;
     int old_model = -1;
     auto attach_contact_annotations = [&](Model &target, int model_number) {
         if (!has_contact_category) return;
@@ -439,6 +519,9 @@ Coor MMCIF_parse(const string &filename) {
         if (chain_auth.empty()) {
             chain_auth = chain_label;
         }
+        if (chain_label.empty()) {
+            chain_label = chain_auth;
+        }
 
         // Split models based on pdbx_PDB_model_num.
         if (model_num != old_model) {
@@ -450,14 +533,19 @@ Coor MMCIF_parse(const string &filename) {
             uniq_resid = -1;
             old_resid = -99999999;
             old_chain.clear();
+            old_chain_label.clear();
+            old_insert.clear();
             old_model = model_num;
         }
 
-        // Increment unique residue when residue id or chain changes.
-        if (resid != old_resid || chain_auth != old_chain) {
+        // Increment unique residue when residue id, insertion code or chain changes.
+        if (resid != old_resid || insert_res != old_insert ||
+            chain_auth != old_chain || chain_label != old_chain_label) {
             ++uniq_resid;
             old_resid = resid;
+            old_insert = insert_res;
             old_chain = chain_auth;
+            old_chain_label = chain_label;
         }
 
         string x_str = sanitize_value(get_value(row, "Cartn_x"));
@@ -469,7 +557,7 @@ Coor MMCIF_parse(const string &filename) {
 
         string occ_str = sanitize_value(get_value(row, "occupancy"));
         string beta_str = sanitize_value(get_value(row, "B_iso_or_equiv"));
-        float occ = occ_str.empty() ? 0.0f : stof(occ_str);
+        float occ = occ_str.empty() ? 1.0f : stof(occ_str);
         float beta = beta_str.empty() ? 0.0f : stof(beta_str);
 
         array<char, 5> name_array = to_char_array_5(name);
@@ -503,7 +591,7 @@ Coor MMCIF_parse(const string &filename) {
     }
 
     // Parse _struct_conn for bond/CONECT records.
-    LoopTable struct_conn = parse_loop_for_prefix(lines, "_struct_conn.");
+    LoopTable struct_conn = parse_category(lines, "_struct_conn.");
     if (!struct_conn.col_names.empty() && coor.model_size() > 0) {
         unordered_map<string, size_t> sc_index;
         for (size_t i = 0; i < struct_conn.col_names.size(); ++i) {
@@ -521,7 +609,7 @@ Coor MMCIF_parse(const string &filename) {
         const Model &model0 = coor.get_Models(0);
         unordered_map<string, int> atom_lookup;
         for (size_t i = 0; i < model0.size(); ++i) {
-            string chain_s = trim_whitespace(string(model0.get_chain()[i].data()));
+            string chain_s = trim_whitespace(model0.get_chain_id(i));
             string name_s = trim_whitespace(string(model0.get_name()[i].data()));
             int resid_val = model0.get_resid()[i];
             string altloc_s = trim_whitespace(string(model0.get_alterloc()[i].data()));
@@ -548,10 +636,13 @@ Coor MMCIF_parse(const string &filename) {
             string p2_atom = sanitize_value(get_sc_value(sc_row, "ptnr2_label_atom_id"));
             string p2_alt = sanitize_value(get_sc_value(sc_row, "pdbx_ptnr2_label_alt_id"));
 
-            if (p1_chain.empty() || p1_resid_str.empty() || p1_atom.empty() ||
-                p2_chain.empty() || p2_resid_str.empty() || p2_atom.empty()) {
+            // The chain may legitimately be blank; resid and atom name may not.
+            if (p1_resid_str.empty() || p1_atom.empty() ||
+                p2_resid_str.empty() || p2_atom.empty()) {
                 continue;
             }
+            p1_chain = trim_whitespace(p1_chain);
+            p2_chain = trim_whitespace(p2_chain);
 
             string key1 = p1_chain + ":" + p1_resid_str + ":" + p1_atom;
             string key2 = p2_chain + ":" + p2_resid_str + ":" + p2_atom;
@@ -580,12 +671,22 @@ Coor MMCIF_parse(const string &filename) {
         cell_values.find("angle_alpha") != cell_values.end() &&
         cell_values.find("angle_beta") != cell_values.end() &&
         cell_values.find("angle_gamma") != cell_values.end()) {
-        float a = stof(cell_values["length_a"]);
-        float b = stof(cell_values["length_b"]);
-        float c = stof(cell_values["length_c"]);
-        float alpha = stof(cell_values["angle_alpha"]);
-        float beta = stof(cell_values["angle_beta"]);
-        float gamma = stof(cell_values["angle_gamma"]);
+        auto parse_cell_value = [&](const string &key, float &out) {
+            const string value = sanitize_value(trim_whitespace(cell_values[key]));
+            try {
+                size_t used = 0;
+                out = stof(value, &used);
+                return used > 0;
+            } catch (const std::exception &) {
+                return false;
+            }
+        };
+        float a, b, c, alpha, beta, gamma;
+        // A missing ("?" / ".") or invalid value means there is no usable cell.
+        const bool valid_cell =
+            parse_cell_value("length_a", a) && parse_cell_value("length_b", b) &&
+            parse_cell_value("length_c", c) && parse_cell_value("angle_alpha", alpha) &&
+            parse_cell_value("angle_beta", beta) && parse_cell_value("angle_gamma", gamma);
         int z = 1;
         auto z_it = cell_values.find("Z_PDB");
         if (z_it != cell_values.end()) {
@@ -603,24 +704,17 @@ Coor MMCIF_parse(const string &filename) {
         auto sym_values = parse_single_value_category(lines, "_symmetry.");
         auto sg_it = sym_values.find("space_group_name_H-M");
         if (sg_it != sym_values.end()) {
-            sgroup = trim_quotes(sg_it->second);
+            const string value = sanitize_value(trim_whitespace(sg_it->second));
+            if (!value.empty()) sgroup = value;
         }
 
-        ostringstream cryst;
-        cryst << "CRYST1"
-              << setw(9) << fixed << setprecision(3) << a
-              << setw(9) << fixed << setprecision(3) << b
-              << setw(9) << fixed << setprecision(3) << c
-              << setw(7) << fixed << setprecision(2) << alpha
-              << setw(7) << fixed << setprecision(2) << beta
-              << setw(7) << fixed << setprecision(2) << gamma
-              << " " << left << setw(9) << sgroup
-              << right << setw(3) << z << "\n";
-        coor.crystal_pack.set_CRYST1_pdb(cryst.str());
+        if (valid_cell) {
+            coor.crystal_pack.set_cell(a, b, c, alpha, beta, gamma, sgroup, z);
+        }
     }
 
-    LoopTable assembly_gen = parse_loop_for_prefix(lines, "_pdbx_struct_assembly_gen.");
-    LoopTable oper_list = parse_loop_for_prefix(lines, "_pdbx_struct_oper_list.");
+    LoopTable assembly_gen = parse_category(lines, "_pdbx_struct_assembly_gen.");
+    LoopTable oper_list = parse_category(lines, "_pdbx_struct_oper_list.");
 
     if (!assembly_gen.col_names.empty() && !oper_list.col_names.empty()) {
         unordered_map<string, size_t> oper_index;
@@ -646,15 +740,20 @@ Coor MMCIF_parse(const string &filename) {
                 continue;
             }
             vector<vector<float>> matrix_rows;
-            for (int i = 1; i <= 3; ++i) {
-                vector<float> row_vals;
-                for (int j = 1; j <= 3; ++j) {
-                    string key = "matrix[" + to_string(i) + "][" + to_string(j) + "]";
-                    row_vals.push_back(stof(sanitize_value(get_oper_val(row, key))));
+            try {
+                for (int i = 1; i <= 3; ++i) {
+                    vector<float> row_vals;
+                    for (int j = 1; j <= 3; ++j) {
+                        string key = "matrix[" + to_string(i) + "][" + to_string(j) + "]";
+                        row_vals.push_back(stof(sanitize_value(get_oper_val(row, key))));
+                    }
+                    string vec_key = "vector[" + to_string(i) + "]";
+                    row_vals.push_back(stof(sanitize_value(get_oper_val(row, vec_key))));
+                    matrix_rows.push_back(row_vals);
                 }
-                string vec_key = "vector[" + to_string(i) + "]";
-                row_vals.push_back(stof(sanitize_value(get_oper_val(row, vec_key))));
-                matrix_rows.push_back(row_vals);
+            } catch (const std::exception &) {
+                // Skip operators with missing or invalid values.
+                continue;
             }
             matrices[id] = matrix_rows;
         }
@@ -895,11 +994,17 @@ string get_mmcif_string(const Coor &coor) {
                 if (altloc1.empty()) altloc1 = "?";
                 if (altloc2.empty()) altloc2 = "?";
 
+                // Quote every text value so blank or special values keep
+                // the row aligned with the loop header.
+                const string q_chain1 = quote_cif_value(chain1);
+                const string q_chain2 = quote_cif_value(chain2);
+                const string q_res1 = quote_cif_value(resname1);
+                const string q_res2 = quote_cif_value(resname2);
                 oss << "covale" << conn_id << " covale "
-                    << chain1 << " " << resname1 << " " << uniqresid1 << " " << name1 << " " << altloc1 << " "
-                    << chain1 << " " << resname1 << " " << resid1 << " 1_555 "
-                    << chain2 << " " << resname2 << " " << uniqresid2 << " " << name2 << " " << altloc2 << " "
-                    << chain2 << " " << resname2 << " " << resid2 << " 1_555\n";
+                    << q_chain1 << " " << q_res1 << " " << uniqresid1 << " " << quote_cif_value(name1) << " " << altloc1 << " "
+                    << q_chain1 << " " << q_res1 << " " << resid1 << " 1_555 "
+                    << q_chain2 << " " << q_res2 << " " << uniqresid2 << " " << quote_cif_value(name2) << " " << altloc2 << " "
+                    << q_chain2 << " " << q_res2 << " " << resid2 << " 1_555\n";
                 ++conn_id;
             }
             oss << "#\n";

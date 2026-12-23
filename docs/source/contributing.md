@@ -82,16 +82,18 @@ Use the docs pages with distinct responsibilities to keep the documentation
 organized and avoid repeating content:
 
 - `README.md`: short project overview, installation, and one minimal quick start.
-- `docs/source/basic_example.md`: beginner walkthrough only.
-- `docs/source/functionality.md`: canonical explanations of features and behavior.
-- `docs/source/quick_recipes.md`: compact copy-paste snippets.
-- `docs/source/pdb_cpp.rst`: API reference entry page.
+- `docs/source/quickstart.md`: five-minute beginner walkthrough only.
+- `docs/source/cheat_sheet.md`: one table row per task (one-liner + link to the guide).
+- `docs/source/guide/*.md`: canonical explanations, one page per topic.
+- `docs/source/cookbook/*.md`: end-to-end workflows that chain several features.
+- `docs/source/citing.md`: how to cite pdb_cpp and the bundled third-party methods.
+- `docs/source/api.rst`: API reference entry page.
 
 When adding or updating docs:
 
-1. Put the full explanation in one canonical page (usually `functionality.md`).
-2. In tutorial/recipe pages, link to canonical explanations instead of duplicating text.
-3. Add cross-links at the end of a section when a related page exists.
+1. Put the full explanation in one canonical guide page.
+2. In the quickstart, cheat sheet, and cookbook, link to the guide instead of duplicating text.
+3. Add a cheat-sheet row for each new public function.
 4. Keep examples runnable and as short as possible.
 
 ## Memory safety checks
