@@ -107,6 +107,14 @@ bash scripts/valgrind_core_only.sh  # Valgrind memcheck
 
 ## Deploying new version to PyPI
 
+We use [bump-my-version](https://callowayproject.github.io/bump-my-version/) to update the version in `setup.py` and `src/pdb_cpp/__init__.py`.
+
+```bash
+pip install bump-my-version
+```
+
+Then run the following commands to bump the version and create a source distribution and wheel:
+
 ```bash
 # Update version using  bump-my-version
 bump-my-version bump patch # or minor/major
