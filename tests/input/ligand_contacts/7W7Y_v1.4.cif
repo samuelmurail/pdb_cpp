@@ -1,0 +1,26 @@
+data_7W7Y
+#
+loop_
+_atom_site.group_PDB
+_atom_site.id
+_atom_site.type_symbol
+_atom_site.label_atom_id
+_atom_site.label_alt_id
+_atom_site.label_comp_id
+_atom_site.label_asym_id
+_atom_site.label_entity_id
+_atom_site.label_seq_id
+_atom_site.pdbx_PDB_ins_code
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+_atom_site.occupancy
+_atom_site.B_iso_or_equiv
+_atom_site.auth_seq_id
+_atom_site.auth_comp_id
+_atom_site.auth_asym_id
+_atom_site.auth_atom_id
+_atom_site.pdbx_PDB_model_num
+ATOM 308 N NZ . LYS A 1 43 ? -22.61031 32.85929 -20.23928 1.000 24.60743 271 LYS A NZ 1
+HETATM 4325 C CBC . 8IW C 2 . ? -23.58717 33.28864 -19.14421 1.000 18.27539 601 8IW A CBC 1
+#
