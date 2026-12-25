@@ -24,6 +24,26 @@ the matching atoms, in every model.
 Several values after a keyword are combined with *or*: `chain A B` selects
 chain A or chain B.
 
+### Ranges
+
+Numeric keywords (`resid`, `residue`, `num`, `x`, `y`, `z`, `beta`, `occ`)
+accept inclusive ranges written `a:b` or `a to b`. Ranges and single values
+can be mixed:
+
+```python
+coor.select_atoms("resid 1:10")             # residues 1 to 10, inclusive
+coor.select_atoms("num 10 to 100")          # atom serials 10 to 100
+coor.select_atoms("resid 1:10 20:30 45")    # two ranges and one value
+coor.select_atoms("resid -5:5")             # negative bounds are allowed
+coor.select_atoms("beta 20.0:40.0")         # float keywords too
+```
+
+The bounds may be given in either order. Integer keywords need integer
+bounds (`resid 1.5:3` raises an error rather than truncating). Ranges are not
+defined for text keywords such as `chain` or `name`. A comparison operator
+takes a single value: write `resid >= 10 and resid <= 20` or `resid 10:20`,
+not `resid >= 10:20`.
+
 ### Shortcut keywords
 
 | Keyword        | Equivalent to                                  |
@@ -68,7 +88,7 @@ coor = Coor("tests/input/1rxz.pdb")
 chain_a = coor.select_atoms("chain A")
 
 # Backbone of a residue range
-seg = coor.select_atoms("backbone and chain A and residue >= 6 and residue <= 58")
+seg = coor.select_atoms("backbone and chain A and residue 6:58")
 
 # Interface: atoms of A within 5 Å of B
 interface = coor.select_atoms("chain A and within 5.0 of chain B")

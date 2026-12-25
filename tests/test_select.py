@@ -34,6 +34,10 @@ def test_select_atoms():
     new = test.select_atoms(selec)
     assert new.len == 214
 
+    selec = "backbone and resid 796:848"
+    new = test.select_atoms(selec)
+    assert new.len == 214
+    
     selec = "protein and resid >= 796 and resid <= 848"
     new = test.select_atoms(selec)
     assert new.len == 463
@@ -398,3 +402,197 @@ def test_remove_incomplete_backbone_keeps_first_altloc(tmp_path):
     # B for residue 3) instead of being dropped as "incomplete".
     assert list(clean.resid) == [1] * 4 + [2] * 4 + [3] * 4
     assert list(clean.alterloc_str) == [""] * 4 + ["E"] * 4 + ["B"] * 4
+
+
+# ---------------------------------------------------------------------------
+# Numeric ranges: "a:b" and "a to b" (inclusive) for every numeric keyword.
+# Each selection is compared atom by atom with a NumPy reference.
+# ---------------------------------------------------------------------------
+
+
+def _int_column(coor, keyword):
+    getter = {"resid": coor.get_resid, "residue": coor.get_uniqresid, "num": coor.get_num}[keyword]
+    return np.asarray(getter())
+
+
+def _float_column(coor, keyword):
+    values = {
+        "x": coor.get_x,
+        "y": coor.get_y,
+        "z": coor.get_z,
+        "beta": coor.get_beta,
+        "occ": coor.get_occ,
+        "occupancy": coor.get_occ,
+    }[keyword]()
+    # Values are stored as float32 and compared with float32 bounds.
+    return np.asarray(values).astype(np.float32)
+
+
+def _assert_selects(coor, selection, mask, frame=0):
+    expected = np.flatnonzero(mask).tolist()
+    assert coor.get_index_select(selection, frame=frame) == expected, selection
+    assert coor.select_atoms(selection, frame=frame).len == len(expected), selection
+
+
+@pytest.mark.parametrize("keyword", ["resid", "residue", "num"])
+@pytest.mark.parametrize(
+    "template, ranges",
+    [
+        ("{kw} {a}:{b}", [("a", "b")]),
+        ("{kw} {a} to {b}", [("a", "b")]),
+        ("{kw} {a} : {b}", [("a", "b")]),
+        ("{kw} {a}: {b}", [("a", "b")]),
+        ("{kw} {a} :{b}", [("a", "b")]),
+        ("{kw} {b}:{a}", [("a", "b")]),  # reversed bounds
+        ("{kw} {a}:{a}", [("a", "a")]),  # single-value range
+    ],
+    ids=["colon", "to", "spaced_colon", "colon_space_after", "colon_space_before", "reversed", "single_point"],
+)
+def test_select_integer_range_forms(keyword, template, ranges):
+    coor = Coor(PDB_1Y0M)
+    values = _int_column(coor, keyword)
+    bounds = {"a": int(np.percentile(values, 25)), "b": int(np.percentile(values, 60))}
+    selection = template.format(kw=keyword, **bounds)
+    mask = np.zeros(len(values), dtype=bool)
+    for lo, hi in ranges:
+        mask |= (values >= bounds[lo]) & (values <= bounds[hi])
+    assert mask.any()
+    _assert_selects(coor, selection, mask)
+
+
+@pytest.mark.parametrize("keyword", ["resid", "residue", "num"])
+def test_select_integer_multiple_ranges_and_values(keyword):
+    coor = Coor(PDB_1Y0M)
+    values = _int_column(coor, keyword)
+    v = np.unique(values)
+    a, b, c, d, e = (int(v[int(len(v) * f)]) for f in (0.05, 0.15, 0.4, 0.5, 0.8))
+    mask = ((values >= a) & (values <= b)) | ((values >= c) & (values <= d)) | (values == e)
+    _assert_selects(coor, f"{keyword} {a}:{b} {c} to {d} {e}", mask)
+    _assert_selects(coor, f"{keyword} {e} {c}:{d} {a}:{b}", mask)
+
+
+def test_select_num_range():
+    coor = Coor(PDB_1Y0M)
+    num = _int_column(coor, "num")
+    _assert_selects(coor, "num 10:100", (num >= 10) & (num <= 100))
+    _assert_selects(coor, "num 10 to 100", (num >= 10) & (num <= 100))
+    _assert_selects(coor, "num 1:1", num == 1)
+    # Ranges partly or fully outside the data.
+    _assert_selects(coor, "num -50:5", (num >= -50) & (num <= 5))
+    _assert_selects(coor, f"num {num.max() - 2}:{num.max() + 1000}", num >= num.max() - 2)
+    _assert_selects(coor, f"num {num.max() + 1}:{num.max() + 10}", np.zeros(len(num), dtype=bool))
+
+
+def test_select_resid_negative_range():
+    coor = Coor(PDB_1Y0M)
+    # Shift residue numbers so the structure spans negative and positive values.
+    resid = _int_column(coor, "resid")
+    shifted = resid - 800
+    coor.resid[:] = shifted
+    _assert_selects(coor, "resid -5:-1", (shifted >= -5) & (shifted <= -1))
+    _assert_selects(coor, "resid -3:3", (shifted >= -3) & (shifted <= 3))
+    _assert_selects(coor, "resid -3 to 3", (shifted >= -3) & (shifted <= 3))
+    _assert_selects(coor, "resid 3:-3", (shifted >= -3) & (shifted <= 3))
+
+
+@pytest.mark.parametrize("keyword", ["x", "y", "z", "beta", "occ", "occupancy"])
+def test_select_float_ranges(keyword):
+    coor = Coor(PDB_1Y0M)
+    values = _float_column(coor, keyword)
+    lo = float(np.round(np.percentile(values, 20), 2))
+    hi = float(np.round(np.percentile(values, 70), 2))
+    mask = (values >= np.float32(lo)) & (values <= np.float32(hi))
+    _assert_selects(coor, f"{keyword} {lo}:{hi}", mask)
+    _assert_selects(coor, f"{keyword} {lo} to {hi}", mask)
+    _assert_selects(coor, f"{keyword} {hi}:{lo}", mask)
+
+
+def test_select_float_range_number_formats():
+    coor = Coor(PDB_1Y0M)
+    x = _float_column(coor, "x")
+    _assert_selects(coor, "x -5:5", (x >= -5) & (x <= 5))
+    _assert_selects(coor, "x -5.0 to 5.", (x >= -5) & (x <= 5))
+    _assert_selects(coor, "x 1e1:2e1", (x >= 10) & (x <= 20))
+    # An exact stored value is included at both ends of an inclusive range.
+    edge = float(x[0])
+    _assert_selects(coor, f"x {edge!r}:{edge!r}", x == np.float32(edge))
+
+
+def test_select_ranges_in_boolean_expressions():
+    coor = Coor(PDB_1Y0M)
+    name, resname, resid = _masks(coor)
+    num = _int_column(coor, "num")
+    x = _float_column(coor, "x")
+    in_res = (resid >= 795) & (resid <= 810)
+
+    _assert_selects(coor, "not resid 795:810", ~in_res)
+    _assert_selects(coor, "resid 795:810 and name CA", in_res & (name == "CA"))
+    _assert_selects(coor, "name CA and resid 795 to 810", in_res & (name == "CA"))
+    _assert_selects(coor, "resid 795:810 or num 1:3", in_res | ((num >= 1) & (num <= 3)))
+    _assert_selects(coor, "(resid 795:810) and not (name N C O)", in_res & ~np.isin(name, ["N", "C", "O"]))
+    _assert_selects(coor, "resid 795:810 and x 0:10", in_res & (x >= 0) & (x <= 10))
+    _assert_selects(coor, "resid 795:810 and resid 800:900", (resid >= 800) & (resid <= 810))
+    _assert_selects(coor, "resid 795:810 and resid >= 805", (resid >= 805) & (resid <= 810))
+
+
+def test_select_within_range():
+    coor = Coor(PDB_1Y0M)
+    _, _, resid = _masks(coor)
+    xyz = np.asarray(coor.xyz)
+    target = (resid >= 795) & (resid <= 796)
+    distance = np.linalg.norm(xyz[:, None, :] - xyz[target][None, :, :], axis=2).min(axis=1)
+    _assert_selects(coor, "within 3.0 of resid 795:796", distance < 3.0)
+    _assert_selects(coor, "within 3.0 of resid 795 to 796", distance < 3.0)
+
+
+def test_select_ranges_per_frame():
+    coor = Coor(PDB_2RRI)
+    assert coor.model_num > 1
+    for frame in (0, coor.model_num - 1):
+        resid = np.asarray(coor.get_resid(frame))
+        x = np.asarray(coor.get_x(frame)).astype(np.float32)
+        _assert_selects(coor, "resid 5:12", (resid >= 5) & (resid <= 12), frame=frame)
+        _assert_selects(coor, "x -2.5:3.5", (x >= -2.5) & (x <= 3.5), frame=frame)
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        # Malformed ranges.
+        "resid 1:",
+        "resid :10",
+        "resid 1 to",
+        "resid to 5",
+        "resid 1:10:20",
+        "resid 1::10",
+        "num : ",
+        "x 1.0:",
+        # Bounds that are not numbers; integer keywords reject decimals
+        # instead of truncating them.
+        "resid a:b",
+        "resid 1.5:3",
+        "num 10:100.7",
+        "residue 1:2.5",
+        "resid 1.5",
+        "num 3.9",
+        "x 1.0abc:2.0",
+        # Ranges are only defined for numeric keywords.
+        "chain A:B",
+        "chain A to B",
+        "name CA:CB",
+        "resname ALA:GLY",
+        "elem C:N",
+        "altloc A:B",
+        # Comparison operators take exactly one value.
+        "resid == 795:800",
+        "resid < 795:800",
+        "resid == 795 800",
+        "x > 1.0 2.0",
+        "name == CA CB",
+        "chain != A B",
+    ],
+)
+def test_select_invalid_ranges_raise(selection):
+    coor = Coor(PDB_1Y0M)
+    with pytest.raises(ValueError):
+        coor.select_atoms(selection)

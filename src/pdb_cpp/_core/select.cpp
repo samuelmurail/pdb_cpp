@@ -279,18 +279,52 @@ Token parse_selection(string selection)
     return tokens;
 }
 
+// Strict numeric conversions: the whole value must be a number, so "1.5"
+// is not silently read as resid 1, nor "10abc" as 10.
+static int parse_int_value(const string &value) {
+    size_t used = 0;
+    int result = 0;
+    try {
+        result = stoi(value, &used);
+    } catch (const exception &) {
+        used = 0;
+    }
+    if (used == 0 || used != value.size()) {
+        throw invalid_argument("Invalid selection string: '" + value + "' is not an integer");
+    }
+    return result;
+}
+
+static float parse_float_value(const string &value) {
+    size_t used = 0;
+    float result = 0.0f;
+    try {
+        result = stof(value, &used);
+    } catch (const exception &) {
+        used = 0;
+    }
+    if (used == 0 || used != value.size()) {
+        throw invalid_argument("Invalid selection string: '" + value + "' is not a number");
+    }
+    return result;
+}
+
+static bool is_range_marker(const string &value) {
+    return value == ":" || value == "to";
+}
+
 // Parse numeric "isin" values, supporting inclusive ranges written as
 // "a : b" or "a to b" (e.g. "resid 1:10", "resid 1 to 10").
 template <typename T, typename Conv>
 static vector<pair<T, T>> parse_numeric_values(const vector<string> &values, Conv conv) {
     vector<pair<T, T>> ranges;
     for (size_t k = 0; k < values.size(); ++k) {
-        if (values[k] == ":" || values[k] == "to") {
+        if (is_range_marker(values[k])) {
             throw invalid_argument("Invalid selection string: range without start value");
         }
         T lo = conv(values[k]);
         if (k + 1 < values.size() &&
-            (values[k + 1] == ":" || values[k + 1] == "to")) {
+            is_range_marker(values[k + 1])) {
             if (k + 2 >= values.size()) {
                 throw invalid_argument("Invalid selection string: range without end value");
             }
@@ -320,6 +354,20 @@ vector<bool> simple_select_atoms_model(const Model &model, const string &column,
 
     if (values.empty()) {
         throw invalid_argument("Invalid selection string: no value given for '" + column + "'");
+    }
+    // Comparison operators take a single value: "resid == 795 800" or
+    // "resid < 795:800" must not silently use only the first one.
+    if (op != "isin" && values.size() != 1) {
+        throw invalid_argument("Invalid selection string: '" + column + " " + op +
+                               "' takes exactly one value");
+    }
+    // Ranges only make sense for numbers: "name CA:CB" must not silently
+    // select CA or CB.
+    const bool text_column = column == "name" || column == "resname" || column == "elem" ||
+                             column == "chain" || column == "altloc" || column == "insertres";
+    if (text_column && any_of(values.begin(), values.end(), is_range_marker)) {
+        throw invalid_argument("Invalid selection string: ranges ('a:b', 'a to b') are only "
+                               "supported for numeric keywords, not '" + column + "'");
     }
 
     if (0) {
@@ -383,12 +431,12 @@ vector<bool> simple_select_atoms_model(const Model &model, const string &column,
                                                                        : (column == "occ" || column == "occupancy") ? model.get_occ()
                                                                                            : model.get_beta();
         if (op == "isin") {
-            const auto ranges = parse_numeric_values<float>(values, [](const string &v) { return stof(v); });
+            const auto ranges = parse_numeric_values<float>(values, parse_float_value);
             for (size_t i = 0; i < n; ++i)
                 result[i] = in_ranges(model_val[i], ranges);
             return result;
         }
-        float val = stof(values[0]);
+        float val = parse_float_value(values[0]);
         if (op == "==") {
             for (size_t i = 0; i < n; ++i) {
                 result[i] = model_val[i] == val;
@@ -418,13 +466,6 @@ vector<bool> simple_select_atoms_model(const Model &model, const string &column,
             for (size_t i = 0; i < n; ++i) {
                 result[i] = model_val[i] >= val;
             }
-            return result;
-        } else if (op == "isin") {
-            set<float> value_set;
-            for (const auto &v : values)
-                value_set.insert(stof(v));
-            for (size_t i = 0; i < n; ++i)
-                result[i] = value_set.count(model_val[i]) > 0;
             return result;
         } else {
             throw invalid_argument("Unsupported operator for '" + column + "'");
@@ -433,12 +474,12 @@ vector<bool> simple_select_atoms_model(const Model &model, const string &column,
         const vector<int> &model_val = (column == "resid") ? model.get_resid() : (column == "residue") ? model.get_uniqresid()
                                                                                                          : model.get_num();
         if (op == "isin") {
-            const auto ranges = parse_numeric_values<int>(values, [](const string &v) { return stoi(v); });
+            const auto ranges = parse_numeric_values<int>(values, parse_int_value);
             for (size_t i = 0; i < n; ++i)
                 result[i] = in_ranges(model_val[i], ranges);
             return result;
         }
-        int val = stoi(values[0]);
+        int val = parse_int_value(values[0]);
         if (op == "==") {
             for (size_t i = 0; i < n; ++i) {
                 result[i] = model_val[i] == val;
@@ -468,13 +509,6 @@ vector<bool> simple_select_atoms_model(const Model &model, const string &column,
             for (size_t i = 0; i < n; ++i) {
                 result[i] = model_val[i] >= val;
             }
-            return result;
-        } else if (op == "isin") {
-            set<int> value_set;
-            for (const auto &v : values)
-                value_set.insert(stoi(v));
-            for (size_t i = 0; i < n; ++i)
-                result[i] = value_set.count(model_val[i]) > 0;
             return result;
         } else {
             throw invalid_argument("Unsupported operator for '" + column + "'");

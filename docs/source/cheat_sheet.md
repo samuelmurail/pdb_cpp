@@ -34,6 +34,7 @@ from pdb_cpp.analysis import sasa, hbonds, salt_bridge
 | Task | Code | Details |
 |------|------|---------|
 | Select atoms | `coor.select_atoms("chain A and backbone")` | [Selection](guide/selection.md) |
+| Residue / atom ranges | `coor.select_atoms("resid 1:10 20 to 30")` | [Selection](guide/selection.md#ranges) |
 | Interface atoms | `coor.select_atoms("chain A and within 5.0 of chain B")` | [Selection](guide/selection.md#spatial-queries) |
 | Atom indices | `coor.get_index_select("name CA")` | [Selection](guide/selection.md#getting-indices-instead-of-a-new-coor) |
 | Boolean mask | `coor.select_bool_index(mask)` | [Selection](guide/selection.md#selecting-with-a-boolean-mask) |

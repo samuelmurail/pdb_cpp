@@ -98,7 +98,15 @@ vector<bool> Model::select_tokens(const Token &tokens) const {
                     }
                 }
                 if (token_list.size() >= 3 && token_list[1].is_string() && is_operator(token_list[1].as_string())) {
-                    return simple_select_atoms(first, {token_list[2].as_string()}, token_list[1].as_string());
+                    // Pass every value after the operator so that extra ones
+                    // ("resid == 795 800", "resid < 795:800") are rejected
+                    // instead of silently dropped.
+                    vector<string> values;
+                    values.reserve(token_list.size() - 2);
+                    for (size_t i = 2; i < token_list.size(); ++i) {
+                        values.push_back(token_list[i].as_string());
+                    }
+                    return simple_select_atoms(first, values, token_list[1].as_string());
                 } else {
                     vector<string> values;
                     values.reserve(token_list.size() - 1);
