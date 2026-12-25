@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
@@ -150,9 +151,10 @@ std::string hy36encode(int width, int value) {
 
     long long pow10 = pow_int(10, width);
     if (i < pow10) {
-        std::ostringstream oss;
-        oss << std::setw(width) << i;
-        return oss.str();
+        // Same as `setw(width) << i`: right-justified, never truncated.
+        char buffer[32];
+        const int len = std::snprintf(buffer, sizeof(buffer), "%*lld", width, i);
+        return std::string(buffer, static_cast<size_t>(len));
     }
 
     i -= pow10;

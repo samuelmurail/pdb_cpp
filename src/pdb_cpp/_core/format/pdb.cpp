@@ -1,9 +1,8 @@
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
-#include <iomanip>
 #include <fstream>
-#include <sstream>
 #include <vector>
 
 #include "../Model.h"
@@ -70,18 +69,34 @@ string format_atom_name(const string& raw_name, const string& raw_elem) {
     return string(" ") + atom_name + string(3 - atom_name.size(), ' ');
 }
 
-// Fixed-point value in exactly `width` columns; throws instead of silently
-// widening the field (which would shift every following column).
-string format_fixed_field(double value, int width, int precision, const char* field_name) {
-    ostringstream field;
-    field << setw(width) << fixed << setprecision(precision) << value;
-    string out = field.str();
-    if (out.size() > static_cast<size_t>(width)) {
-        throw runtime_error(string("PDB output: ") + field_name + " value " + out +
+// Append a fixed-point value in exactly `width` columns; throws instead of
+// silently widening the field (which would shift every following column).
+// "%*.*f" is the conversion iostreams use for std::fixed.
+void append_fixed_field(string &out, double value, int width, int precision, const char* field_name) {
+    char buffer[64];
+    const int len = snprintf(buffer, sizeof(buffer), "%*.*f", width, precision, value);
+    if (len < 0 || len > width) {
+        string text;
+        if (len >= 0) {
+            text.resize(static_cast<size_t>(len) + 1);
+            snprintf(&text[0], text.size(), "%*.*f", width, precision, value);
+            text.pop_back();
+        }
+        throw runtime_error(string("PDB output: ") + field_name + " value " + text +
                             " does not fit in " + to_string(width) +
                             " columns; use mmCIF output instead");
     }
-    return out;
+    out.append(buffer, static_cast<size_t>(len));
+}
+
+// Append `value` right-justified in `width` columns, like `setw(width) << value`
+// (longer values are not truncated).
+void append_padded(string &out, const char* value, size_t width) {
+    const size_t len = strlen(value);
+    if (len < width) {
+        out.append(width - len, ' ');
+    }
+    out.append(value, len);
 }
 
 string encode_hy36_field(int width, int value, const char* field_name) {
@@ -264,38 +279,59 @@ Coor PDB_parse(const string& filename) {
 }
 
 string get_pdb_string(const Coor& coor) {
-    ostringstream oss;
-    oss << coor.crystal_pack.get_pdb_crystal_pack();
-
+    size_t atom_count = 0;
     for (size_t model_index = 0; model_index < coor.model_size(); ++model_index) {
-        const Model& model = coor.get_Models(model_index);
-        oss << "MODEL      " << setw(3) << model_index + 1 << "\n";
+        atom_count += coor.model_at(model_index).size();
+    }
+    string out;
+    out.reserve(81 * atom_count + 32 * coor.model_size() + 1024);
+    out += coor.crystal_pack.get_pdb_crystal_pack();
+
+    char buffer[32];
+    for (size_t model_index = 0; model_index < coor.model_size(); ++model_index) {
+        const Model& model = coor.model_at(model_index);
+        snprintf(buffer, sizeof(buffer), "MODEL      %3zu\n", model_index + 1);
+        out += buffer;
+
+        const auto& nums = model.get_num();
+        const auto& resids = model.get_resid();
+        const auto& fields = model.get_field();
+        const auto& names = model.get_name();
+        const auto& resnames = model.get_resname();
+        const auto& elems = model.get_elem();
+        const auto& altlocs = model.get_alterloc();
+        const auto& insertres = model.get_insertres();
+        const auto& xs = model.get_x();
+        const auto& ys = model.get_y();
+        const auto& zs = model.get_z();
+        const auto& occs = model.get_occ();
+        const auto& betas = model.get_beta();
+
         for (size_t i = 0; i < model.size(); ++i) {
             const string chain_id = model.get_chain_id(i);
             if (chain_id.size() > 1) {
                 throw runtime_error("PDB output supports only one-character chain IDs; use mmCIF output for chain '" + chain_id + "'");
             }
-            string field = model.get_field()[i] ? "HETATM" : "ATOM  ";
-            string serial = encode_hy36_field(5, model.get_num()[i], "atom serial number");
-            string resid = encode_hy36_field(4, model.get_resid()[i], "residue number");
-            string atom_name = format_atom_name(model.get_name()[i].data(), model.get_elem()[i].data());
-            oss << field
-                << serial << " "
-                << atom_name
-                << setw(1) << model.get_alterloc()[i].data()
-                << format_resname(model.get_resname()[i].data())
-                << setw(1) << (chain_id.empty() ? " " : chain_id)
-                << resid
-                << setw(1) << model.get_insertres()[i].data() << "   "
-                << format_fixed_field(model.get_x()[i], 8, 3, "x coordinate")
-                << format_fixed_field(model.get_y()[i], 8, 3, "y coordinate")
-                << format_fixed_field(model.get_z()[i], 8, 3, "z coordinate")
-                << format_fixed_field(model.get_occ()[i], 6, 2, "occupancy")
-                << format_fixed_field(model.get_beta()[i], 6, 2, "B-factor") << "          "
-                << right << setw(2) << trim_copy(model.get_elem()[i].data())
-                << "\n";
+            out += fields[i] ? "HETATM" : "ATOM  ";
+            out += encode_hy36_field(5, nums[i], "atom serial number");
+            out += ' ';
+            out += format_atom_name(names[i].data(), elems[i].data());
+            append_padded(out, altlocs[i].data(), 1);
+            out += format_resname(resnames[i].data());
+            out += chain_id.empty() ? " " : chain_id;
+            out += encode_hy36_field(4, resids[i], "residue number");
+            append_padded(out, insertres[i].data(), 1);
+            out += "   ";
+            append_fixed_field(out, xs[i], 8, 3, "x coordinate");
+            append_fixed_field(out, ys[i], 8, 3, "y coordinate");
+            append_fixed_field(out, zs[i], 8, 3, "z coordinate");
+            append_fixed_field(out, occs[i], 6, 2, "occupancy");
+            append_fixed_field(out, betas[i], 6, 2, "B-factor");
+            out += "          ";
+            append_padded(out, trim_copy(elems[i].data()).c_str(), 2);
+            out += '\n';
         }
-        oss << "ENDMDL\n";
+        out += "ENDMDL\n";
     }
     if (!coor.conect.empty()) {
         vector<int> keys;
@@ -307,17 +343,18 @@ string get_pdb_string(const Coor& coor) {
         for (int atom_index : keys) {
             const vector<int> &connected_atoms = coor.conect.at(atom_index);
             for (size_t i = 0; i < connected_atoms.size(); i += 4) {
-                oss << "CONECT" << hy36encode(5, atom_index);
+                out += "CONECT";
+                out += hy36encode(5, atom_index);
                 size_t end = min(i + 4, connected_atoms.size());
                 for (size_t j = i; j < end; ++j) {
-                    oss << hy36encode(5, connected_atoms[j]);
+                    out += hy36encode(5, connected_atoms[j]);
                 }
-                oss << "\n";
+                out += '\n';
             }
         }
     }
-    oss << "END\n";
-    return oss.str();
+    out += "END\n";
+    return out;
 }
 
 

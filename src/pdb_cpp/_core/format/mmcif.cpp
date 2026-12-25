@@ -92,58 +92,55 @@ string quote_cif_value(const string &value) {
     return "\"" + value + "\"";
 }
 
-vector<string> split_tokens(const string &line) {
-    vector<string> tokens;
-    string token;
-    bool in_quote = false;
-    char quote_char = '\0';
+inline bool is_space(char ch) {
+    return isspace(static_cast<unsigned char>(ch)) != 0;
+}
 
-    for (size_t i = 0; i < line.size(); ++i) {
-        char ch = line[i];
-        
-        // A comment starts with '#' at the beginning of a token only
-        // (e.g. a value such as "C#1" is not cut).
-        if (!in_quote && ch == '#' && token.empty()) {
+// Append the CIF tokens of one line to `tokens`.
+//  - Tokens are separated by whitespace.
+//  - A token starting with ' or " is quoted; it ends at the same quote
+//    followed by whitespace or the end of the line (CIF 1.1), so 'N1'A' is
+//    the value N1'A. An unterminated quote runs to the end of the line.
+//  - '#' at the start of a token starts a comment (C#1 is a value).
+void append_tokens(const string &line, vector<string> &tokens) {
+    const size_t n = line.size();
+    size_t i = 0;
+    while (i < n) {
+        while (i < n && is_space(line[i])) {
+            ++i;
+        }
+        if (i >= n || line[i] == '#') {
             break;
         }
-
-        if (in_quote) {
-            // CIF 1.1: the closing delimiter must be followed by whitespace or
-            // the end of the line; otherwise it is part of the value
-            // (e.g. 'N1'A' is the value N1'A).
-            const bool at_end = (i + 1 >= line.size()) ||
-                                isspace(static_cast<unsigned char>(line[i + 1]));
-            if (ch == quote_char && at_end) {
-                in_quote = false;
-                tokens.push_back(token);
-                token.clear();
+        const char first = line[i];
+        if (first == '\'' || first == '"') {
+            const size_t start = i + 1;
+            size_t end = start;
+            while (end < n && !(line[end] == first && (end + 1 >= n || is_space(line[end + 1])))) {
+                ++end;
+            }
+            if (end < n) {
+                tokens.emplace_back(line, start, end - start);  // may be empty: ''
+                i = end + 1;
             } else {
-                token += ch;
+                if (end > start) {
+                    tokens.emplace_back(line, start, end - start);
+                }
+                i = n;
             }
             continue;
         }
-        
-        // Check for quote at the start of a token (after whitespace)
-        if ((ch == '\'' || ch == '"') && token.empty()) {
-            in_quote = true;
-            quote_char = ch;
-            continue;
+        const size_t start = i;
+        while (i < n && !is_space(line[i])) {
+            ++i;
         }
-        
-        if (isspace(static_cast<unsigned char>(ch))) {
-            if (!token.empty()) {
-                tokens.push_back(token);
-                token.clear();
-            }
-            continue;
-        }
-        
-        token += ch;
+        tokens.emplace_back(line, start, i - start);
     }
-    
-    if (!token.empty()) {
-        tokens.push_back(token);
-    }
+}
+
+vector<string> split_tokens(const string &line) {
+    vector<string> tokens;
+    append_tokens(line, tokens);
     return tokens;
 }
 
@@ -159,7 +156,8 @@ void flush_rows(LoopTable &table, vector<string> &pending) {
     if (ncol == 0) return;
     size_t start = 0;
     while (pending.size() - start >= ncol) {
-        table.rows.emplace_back(pending.begin() + start, pending.begin() + start + ncol);
+        table.rows.emplace_back(make_move_iterator(pending.begin() + start),
+                                make_move_iterator(pending.begin() + start + ncol));
         start += ncol;
     }
     pending.erase(pending.begin(), pending.begin() + start);
@@ -169,11 +167,7 @@ LoopTable parse_loop_for_prefix(const vector<string> &lines, const string &prefi
     LoopTable table;
 
     for (size_t i = 0; i < lines.size(); ++i) {
-        string line = lines[i];
-        if (!line.empty() && line.back() == '\n') {
-            line.pop_back();
-        }
-        if (!starts_with(line, "loop_")) {
+        if (!starts_with(lines[i], "loop_")) {
             continue;
         }
 
@@ -183,10 +177,7 @@ LoopTable parse_loop_for_prefix(const vector<string> &lines, const string &prefi
         bool saw_column = false;
 
         for (; j < lines.size(); ++j) {
-            line = lines[j];
-            if (!line.empty() && line.back() == '\n') {
-                line.pop_back();
-            }
+            const string &line = lines[j];
             if (line.empty()) {
                 continue;
             }
@@ -208,10 +199,7 @@ LoopTable parse_loop_for_prefix(const vector<string> &lines, const string &prefi
 
         if (!saw_column || !all_prefix || col_names.empty()) {
             for (; j < lines.size(); ++j) {
-                line = lines[j];
-                if (!line.empty() && line.back() == '\n') {
-                    line.pop_back();
-                }
+                const string &line = lines[j];
                 if (starts_with(line, "loop_") || starts_with(line, "_") || starts_with(line, "#")) {
                     i = j - 1;
                     break;
@@ -226,10 +214,7 @@ LoopTable parse_loop_for_prefix(const vector<string> &lines, const string &prefi
         string multiline_value;
 
         for (; j < lines.size(); ++j) {
-            line = lines[j];
-            if (!line.empty() && line.back() == '\n') {
-                line.pop_back();
-            }
+            const string &line = lines[j];
 
             if (in_multiline) {
                 if (starts_with(line, ";")) {
@@ -255,11 +240,7 @@ LoopTable parse_loop_for_prefix(const vector<string> &lines, const string &prefi
                 continue;
             }
 
-            vector<string> tokens = split_tokens(line);
-            if (tokens.empty()) {
-                continue;
-            }
-            pending.insert(pending.end(), tokens.begin(), tokens.end());
+            append_tokens(line, pending);
             flush_rows(table, pending);
         }
 
@@ -277,10 +258,7 @@ LoopTable parse_key_value_category(const vector<string> &lines, const string &pr
     LoopTable table;
     vector<string> row;
     for (size_t i = 0; i < lines.size(); ++i) {
-        string line = lines[i];
-        if (!line.empty() && line.back() == '\n') {
-            line.pop_back();
-        }
+        const string &line = lines[i];
         if (!starts_with(line, prefix)) {
             continue;
         }
@@ -293,18 +271,12 @@ LoopTable parse_key_value_category(const vector<string> &lines, const string &pr
         if (found) {
             value = tokens[1];
         } else if (i + 1 < lines.size()) {
-            string next = lines[i + 1];
-            if (!next.empty() && next.back() == '\n') {
-                next.pop_back();
-            }
+            const string &next = lines[i + 1];
             if (starts_with(next, ";")) {
                 value = next.substr(1) + "\n";
                 size_t j = i + 2;
                 for (; j < lines.size(); ++j) {
-                    string text = lines[j];
-                    if (!text.empty() && text.back() == '\n') {
-                        text.pop_back();
-                    }
+                    const string &text = lines[j];
                     if (starts_with(text, ";")) {
                         break;
                     }
@@ -344,11 +316,7 @@ LoopTable parse_category(const vector<string> &lines, const string &prefix) {
 
 unordered_map<string, string> parse_single_value_category(const vector<string> &lines, const string &prefix) {
     unordered_map<string, string> values;
-    for (const string &raw : lines) {
-        string line = raw;
-        if (!line.empty() && line.back() == '\n') {
-            line.pop_back();
-        }
+    for (const string &line : lines) {
         if (!starts_with(line, prefix)) {
             continue;
         }
@@ -426,14 +394,34 @@ Coor MMCIF_parse(const string &filename) {
         return coor;
     }
 
+    // Read the file in one go (text mode, as before), then split it into
+    // lines exactly like getline: '\n' separators, a final line without
+    // '\n' is kept, no empty line after a trailing '\n'.
+    string content;
+    file.seekg(0, ios::end);
+    const streamoff file_size = file.tellg();
+    file.seekg(0, ios::beg);
+    if (file_size > 0) {
+        content.resize(static_cast<size_t>(file_size));
+        file.read(&content[0], file_size);
+        // Text mode may deliver fewer bytes (CRLF -> LF on Windows).
+        content.resize(static_cast<size_t>(file.gcount()));
+    }
+
     vector<string> lines;
-    string line;
+    lines.reserve(static_cast<size_t>(std::count(content.begin(), content.end(), '\n')) + 1);
     bool has_contact_category = false;
-    while (getline(file, line)) {
-        if (starts_with(line, "_pdbx_pdb_cpp_atom_annotation.")) {
+    size_t line_start = 0;
+    while (line_start < content.size()) {
+        size_t line_end = content.find('\n', line_start);
+        if (line_end == string::npos) {
+            line_end = content.size();
+        }
+        lines.emplace_back(content, line_start, line_end - line_start);
+        if (starts_with(lines.back(), "_pdbx_pdb_cpp_atom_annotation.")) {
             has_contact_category = true;
         }
-        lines.push_back(line + "\n");
+        line_start = line_end + 1;
     }
 
     LoopTable atom_site = parse_category(lines, "_atom_site.");
@@ -467,15 +455,31 @@ Coor MMCIF_parse(const string &filename) {
         col_index[atom_site.col_names[i]] = i;
     }
 
-    auto get_value = [&](const vector<string> &row, const string &key) -> string {
+    // Column positions, resolved once; npos marks an absent column.
+    auto column = [&](const char *key) -> size_t {
         auto it = col_index.find(key);
-        if (it == col_index.end()) {
-            return "";
-        }
-        if (it->second >= row.size()) {
-            return "";
-        }
-        return row[it->second];
+        return it == col_index.end() ? string::npos : it->second;
+    };
+    const size_t col_group = column("group_PDB");
+    const size_t col_id = column("id");
+    const size_t col_name = column("label_atom_id");
+    const size_t col_resname = column("label_comp_id");
+    const size_t col_altloc = column("label_alt_id");
+    const size_t col_chain_label = column("label_asym_id");
+    const size_t col_chain_auth = column("auth_asym_id");
+    const size_t col_resid = column("auth_seq_id");
+    const size_t col_insert = column("pdbx_PDB_ins_code");
+    const size_t col_elem = column("type_symbol");
+    const size_t col_model = column("pdbx_PDB_model_num");
+    const size_t col_x = column("Cartn_x");
+    const size_t col_y = column("Cartn_y");
+    const size_t col_z = column("Cartn_z");
+    const size_t col_occ = column("occupancy");
+    const size_t col_beta = column("B_iso_or_equiv");
+
+    static const string empty_value;
+    auto get_value = [&](const vector<string> &row, size_t col) -> const string & {
+        return col < row.size() ? row[col] : empty_value;
     };
 
     int uniq_resid = -1;
@@ -497,20 +501,20 @@ Coor MMCIF_parse(const string &filename) {
     };
 
     for (const auto &row : atom_site.rows) {
-        string group_pdb = sanitize_value(get_value(row, "group_PDB"));
+        string group_pdb = sanitize_value(get_value(row, col_group));
         bool field = (group_pdb == "HETATM");
 
-        string num_str = sanitize_value(get_value(row, "id"));
-        string name = sanitize_value(get_value(row, "label_atom_id"));
-        string resname = sanitize_value(get_value(row, "label_comp_id"));
-        string altloc = sanitize_value(get_value(row, "label_alt_id"));
-        string chain_label = sanitize_value(get_value(row, "label_asym_id"));
-        string chain_auth = sanitize_value(get_value(row, "auth_asym_id"));
-        string resid_str = sanitize_value(get_value(row, "auth_seq_id"));
-        string insert_res = sanitize_value(get_value(row, "pdbx_PDB_ins_code"));
-        string elem = sanitize_value(get_value(row, "type_symbol"));
+        string num_str = sanitize_value(get_value(row, col_id));
+        string name = sanitize_value(get_value(row, col_name));
+        string resname = sanitize_value(get_value(row, col_resname));
+        string altloc = sanitize_value(get_value(row, col_altloc));
+        string chain_label = sanitize_value(get_value(row, col_chain_label));
+        string chain_auth = sanitize_value(get_value(row, col_chain_auth));
+        string resid_str = sanitize_value(get_value(row, col_resid));
+        string insert_res = sanitize_value(get_value(row, col_insert));
+        string elem = sanitize_value(get_value(row, col_elem));
 
-        string model_str = sanitize_value(get_value(row, "pdbx_PDB_model_num"));
+        string model_str = sanitize_value(get_value(row, col_model));
 
         int num = num_str.empty() ? 0 : stoi(num_str);
         int resid = resid_str.empty() ? 0 : stoi(resid_str);
@@ -548,15 +552,15 @@ Coor MMCIF_parse(const string &filename) {
             old_chain_label = chain_label;
         }
 
-        string x_str = sanitize_value(get_value(row, "Cartn_x"));
-        string y_str = sanitize_value(get_value(row, "Cartn_y"));
-        string z_str = sanitize_value(get_value(row, "Cartn_z"));
+        string x_str = sanitize_value(get_value(row, col_x));
+        string y_str = sanitize_value(get_value(row, col_y));
+        string z_str = sanitize_value(get_value(row, col_z));
         float x = x_str.empty() ? 0.0f : stof(x_str);
         float y = y_str.empty() ? 0.0f : stof(y_str);
         float z = z_str.empty() ? 0.0f : stof(z_str);
 
-        string occ_str = sanitize_value(get_value(row, "occupancy"));
-        string beta_str = sanitize_value(get_value(row, "B_iso_or_equiv"));
+        string occ_str = sanitize_value(get_value(row, col_occ));
+        string beta_str = sanitize_value(get_value(row, col_beta));
         float occ = occ_str.empty() ? 1.0f : stof(occ_str);
         float beta = beta_str.empty() ? 0.0f : stof(beta_str);
 

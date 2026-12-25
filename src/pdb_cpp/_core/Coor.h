@@ -105,6 +105,13 @@ public:
         }
         return models_[i];
     }
+    /** Return a model by reference, without copying it. */
+    const Model &model_at(size_t i) const {
+        if (i >= models_.size()) {
+            throw std::out_of_range("Model index out of range");
+        }
+        return models_[i];
+    }
     /** Return all stored models by value. */
     std::vector<Model> get_all_Models() const { return models_; }
 

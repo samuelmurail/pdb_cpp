@@ -4,6 +4,7 @@
 """Tests for mmCIF parsing and writing."""
 
 import os
+import numpy as np
 import pytest
 
 from pdb_cpp import Coor
@@ -433,3 +434,45 @@ def test_mmcif_hash_and_quotes_inside_values(tmp_path):
     again = Coor(str(out))
     assert again.name_str == ["N1'A"]
     assert again.resname_str == ["A#B"]
+
+
+_ATOM_SITE_HEADER = (
+    "data_X\nloop_\n"
+    "_atom_site.group_PDB\n_atom_site.id\n_atom_site.label_atom_id\n"
+    "_atom_site.label_comp_id\n_atom_site.label_asym_id\n_atom_site.auth_seq_id\n"
+    "_atom_site.Cartn_x\n_atom_site.Cartn_y\n_atom_site.Cartn_z\n"
+)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # Two rows on one line, quoted values with embedded quotes:
+        # 'N1'A' is the value N1'A (the closing quote must precede a blank).
+        "ATOM 1 \"O5'\" 'DA' A 1 1.0 2.0 3.0  ATOM 2 'N1'A' DA A 2 4.0 5.0 6.0\n",
+        # One row spread over several lines.
+        "ATOM 1 \"O5'\"\nDA A 1\n1.0 2.0 3.0\nATOM 2 'N1'A' DA\nA 2 4.0 5.0 6.0\n",
+        # No newline at the end of the file.
+        "ATOM 1 \"O5'\" DA A 1 1.0 2.0 3.0\nATOM 2 'N1'A' DA A 2 4.0 5.0 6.0",
+    ],
+    ids=["rows_on_one_line", "row_over_lines", "no_final_newline"],
+)
+def test_mmcif_atom_site_layouts(tmp_path, body):
+    cif_path = tmp_path / "layout.cif"
+    cif_path.write_text(_ATOM_SITE_HEADER + body)
+    coor = Coor(str(cif_path))
+    assert coor.name_str == ["O5'", "N1'A"]
+    assert coor.resname_str == ["DA", "DA"]
+    assert list(coor.resid) == [1, 2]
+    assert np.asarray(coor.xyz).tolist() == [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+
+
+def test_mmcif_crlf_line_endings(tmp_path):
+    cif_path = tmp_path / "crlf.cif"
+    text = _ATOM_SITE_HEADER + "ATOM 1 N ALA A 7 1.0 2.0 3.0\n"
+    cif_path.write_bytes(text.replace("\n", "\r\n").encode())
+    coor = Coor(str(cif_path))
+    assert coor.size() == 1
+    assert coor.name_str == ["N"]
+    assert list(coor.resid) == [7]
+    assert coor.x[0] == pytest.approx(1.0)
