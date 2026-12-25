@@ -1,0 +1,50 @@
+data_8D6L
+#
+loop_
+_atom_site.group_PDB
+_atom_site.id
+_atom_site.type_symbol
+_atom_site.label_atom_id
+_atom_site.label_alt_id
+_atom_site.label_comp_id
+_atom_site.label_asym_id
+_atom_site.label_entity_id
+_atom_site.label_seq_id
+_atom_site.pdbx_PDB_ins_code
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+_atom_site.occupancy
+_atom_site.B_iso_or_equiv
+_atom_site.auth_seq_id
+_atom_site.auth_comp_id
+_atom_site.auth_asym_id
+_atom_site.auth_atom_id
+_atom_site.pdbx_PDB_model_num
+ATOM 414 S SG . CYS A 1 51 ? 10.04100 -6.34600 14.36600 1.000 55.25000 51 CYS A SG 1
+ATOM 883 N NZ . LYS A 1 108 ? 14.69700 -4.60700 14.44700 1.000 57.38000 108 LYS A NZ 1
+HETATM 1127 C C14 . RH6 F 3 . ? 11.13400 -4.74200 14.35500 1.000 52.06000 405 RH6 A C14 1
+HETATM 1128 C C16 . RH6 F 3 . ? 13.49100 -4.23500 14.54200 1.000 51.26000 405 RH6 A C16 1
+#
+loop_
+_struct_conn.id
+_struct_conn.conn_type_id
+_struct_conn.ptnr1_label_asym_id
+_struct_conn.ptnr1_label_comp_id
+_struct_conn.ptnr1_label_seq_id
+_struct_conn.ptnr1_label_atom_id
+_struct_conn.pdbx_ptnr1_label_alt_id
+_struct_conn.ptnr1_auth_asym_id
+_struct_conn.ptnr1_auth_seq_id
+_struct_conn.ptnr1_symmetry
+_struct_conn.ptnr2_label_asym_id
+_struct_conn.ptnr2_label_comp_id
+_struct_conn.ptnr2_label_seq_id
+_struct_conn.ptnr2_label_atom_id
+_struct_conn.pdbx_ptnr2_label_alt_id
+_struct_conn.ptnr2_auth_asym_id
+_struct_conn.ptnr2_auth_seq_id
+_struct_conn.ptnr2_symmetry
+_struct_conn.pdbx_dist_value
+covale1 covale A LYS 108 NZ ? A 108 1_555 F RH6 . C16 ? A 405 1_555 1.266
+#
